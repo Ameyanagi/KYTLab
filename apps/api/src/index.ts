@@ -1673,6 +1673,8 @@ const app = new Elysia()
         404,
         "Practice scenario not found.",
       );
+      if (!source.imageUrl)
+        throw new PublicError(409, "This worked example is waiting for its curated illustration.");
       const task = await prisma.task.create({
         data: {
           title: `${source.title} — worked example`,
@@ -1683,7 +1685,7 @@ const app = new Elysia()
           tools: source.tools,
           notes: source.notes,
           imagePrompt: source.imagePrompt,
-          imageUrl: source.imageUrl ?? "/worksite-realistic.webp",
+          imageUrl: source.imageUrl,
           imageStatus: "ready",
           visualStyle: source.visualStyle,
           shareToken: shareToken(),

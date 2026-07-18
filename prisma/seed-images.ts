@@ -1,7 +1,8 @@
 import { PrismaClient } from "@prisma/client";
-import { buildImagePrompt, generateWorksiteIllustration } from "../apps/api/src/openai";
-import { putStoredFile } from "../apps/api/src/storage";
 import { env } from "../apps/api/src/env";
+import { generateWorksiteIllustration } from "../apps/api/src/openai";
+import { putStoredFile } from "../apps/api/src/storage";
+import { buildImagePrompt } from "../packages/shared/src/imagePrompt";
 
 const prisma = new PrismaClient();
 const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));

@@ -77,6 +77,56 @@ test("prefills required fields from a selected scenario template", async ({ page
   await expect(situation).not.toHaveValue("");
 });
 
+test("ships a pre-generated illustration for every worked English scenario", async ({ page }) => {
+  const response = await page.request.get("/api/scenarios");
+  expect(response.ok()).toBeTruthy();
+  const scenarios = (await response.json()) as Array<{
+    title: string;
+    imageUrl: string | null;
+    visualStyle: string;
+    modelAnswers: {
+      hazards: string[];
+      keyHazard: string;
+      controls: string[];
+      goal: string;
+      callout: string;
+    };
+  }>;
+  expect(scenarios).toHaveLength(7);
+  expect(scenarios.map((scenario) => scenario.title)).toEqual(
+    expect.arrayContaining([
+      "Clearing a jammed factory conveyor",
+      "Diluting concentrated acid in a chemistry experiment",
+      "Filtering cooking oil in a commercial kitchen",
+    ]),
+  );
+  for (const scenario of scenarios) {
+    expect(scenario.visualStyle).toBe("illustration");
+    expect(scenario.imageUrl).toMatch(/^\/scenarios\/[a-z0-9-]+\.webp$/);
+    expect(scenario.modelAnswers.hazards.length, scenario.title).toBeGreaterThanOrEqual(3);
+    expect(scenario.modelAnswers.hazards, scenario.title).toContain(
+      scenario.modelAnswers.keyHazard,
+    );
+    expect(scenario.modelAnswers.controls.length, scenario.title).toBeGreaterThanOrEqual(3);
+    expect(scenario.modelAnswers.goal, scenario.title).not.toHaveLength(0);
+    expect(scenario.modelAnswers.callout, scenario.title).toMatch(/CHECK!$/);
+    const image = await page.request.get(scenario.imageUrl as string);
+    expect(image.status(), scenario.title).toBe(200);
+    expect(image.headers()["content-type"], scenario.title).toContain("image/webp");
+  }
+
+  await page.goto("/scenarios");
+  const cards = page.locator(".library-grid article");
+  await expect(cards).toHaveCount(7);
+  const images = cards.getByRole("img");
+  await expect(images).toHaveCount(7);
+  for (let index = 0; index < (await images.count()); index += 1) {
+    await expect
+      .poll(() => images.nth(index).evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBeGreaterThan(0);
+  }
+});
+
 test("supports a replaceable PNG, JPEG, or WebP reference image", async ({ page }) => {
   await page.goto("/tasks/new");
   const imageInput = page.getByLabel("Use an existing image", { exact: true });

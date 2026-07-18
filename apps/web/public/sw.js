@@ -1,5 +1,5 @@
 const SHELL = "kytlab-shell-v2";
-const IMAGE_CACHE = "kytlab-worksite-images-v1";
+const IMAGE_CACHE = "kytlab-worksite-images-v2";
 const ASSET_CACHE = "kytlab-assets-v1";
 const CORE = ["/offline.html", "/manifest.webmanifest", "/icon.svg", "/worksite-realistic.webp"];
 self.addEventListener("install", (event) =>
@@ -38,6 +38,21 @@ self.addEventListener("fetch", (event) => {
   }
   if (url.pathname.startsWith("/api/") || url.pathname === "/healthz" || url.pathname === "/readyz")
     return;
+  if (url.pathname.startsWith("/scenarios/")) {
+    event.respondWith(
+      caches.open(IMAGE_CACHE).then((cache) =>
+        cache.match(request).then(
+          (cached) =>
+            cached ||
+            fetch(request).then((response) => {
+              if (response.ok) cache.put(request, response.clone());
+              return response;
+            }),
+        ),
+      ),
+    );
+    return;
+  }
   if (request.mode === "navigate") {
     event.respondWith(fetch(request).catch(() => caches.match("/offline.html")));
     return;

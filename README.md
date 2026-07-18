@@ -47,8 +47,8 @@ Useful data commands:
 bun run db:generate
 bun run db:migrate
 bun run db:deploy
-bun run db:seed
-bun run db:seed:images # optional; invokes the configured image provider
+bun run db:seed        # installs seven worked scenarios and their pre-generated images
+bun run db:seed:images # optional; generates only custom scenarios that lack an image
 bun run check:ready
 ```
 
@@ -58,7 +58,7 @@ bun run check:ready
 apps/web          React 19 + Vite Field Guide interface and PWA shell
 apps/api          ElysiaJS, Better Auth, OpenAI, realtime, storage, image jobs
 packages/shared   workflow types, validation gates, terminology, risk matrix
-prisma            PostgreSQL schema, migrations, and four English scenarios
+prisma            PostgreSQL schema, migrations, and seven English scenarios
 
 Browser ── /api + /api/ws ──> Elysia ──> PostgreSQL
                                   ├─────> Redis pub/sub + presence

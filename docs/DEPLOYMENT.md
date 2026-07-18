@@ -65,16 +65,20 @@ curl --fail http://127.0.0.1:3000/readyz
 
 The Compose credentials and host ports are development defaults only. Never expose the database, Redis, MinIO console, or MinIO API publicly in production.
 
-## Scenario image seed
+## Scenario library images
 
-The curated library seed is idempotent. The optional image seed skips scenarios with an existing `imageUrl`, retries transient provider failures with bounded backoff, writes unique `scenario-<id>.png` objects, and updates the scenario only after storage succeeds:
+The idempotent database seed installs seven curated scenarios that reference pre-generated,
+version-controlled WebP assets. They are immediately available and do not invoke a paid provider.
+The optional image seed is only needed for custom curated records without an `imageUrl`; it skips
+existing images, retries transient provider failures with bounded backoff, writes unique
+`scenario-<id>.png` objects, and updates the scenario only after storage succeeds:
 
 ```bash
 bun run db:seed
-bun run db:seed:images
+bun run db:seed:images # optional; may incur provider cost
 ```
 
-The image command invokes the configured provider and can incur cost. Automated tests never run this command or contact the paid provider.
+Automated tests never run the paid image command or contact the provider.
 
 ## Operational controls
 
