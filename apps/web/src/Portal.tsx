@@ -44,6 +44,7 @@ type Task = {
   visualStyle?: "illustration" | "photorealistic" | "training_render";
   imageUrl: string | null;
   imageStatus: "pending" | "generating" | "ready" | "failed";
+  imageVersion?: number;
   imageError?: string | null;
   sourceImageUrl?: string | null;
   sourceImageName?: string | null;
@@ -1148,7 +1149,11 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
   const [editing, setEditing] = useState(false);
   const [teamId, setTeamId] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [imageRetry, setImageRetry] = useState(0);
   const sharedToken = new URLSearchParams(location.search).get("t");
+  const currentImageUrl = task?.imageUrl;
+  const currentImageVersion = task?.imageVersion;
   const load = useCallback(async () => {
     try {
       const [current, dashboard] = await Promise.all([
@@ -1183,6 +1188,11 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
   useEffect(() => {
     load();
   }, [load]);
+  useEffect(() => {
+    if (currentImageUrl === undefined && currentImageVersion === undefined) return;
+    setImageLoadFailed(false);
+    setImageRetry(0);
+  }, [currentImageUrl, currentImageVersion]);
   useEffect(() => {
     if (!task || !["pending", "generating"].includes(task.imageStatus)) return;
     const timer = setInterval(load, 2000);
@@ -1250,24 +1260,45 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
             <>
               <section className="task-hero">
                 <div className="task-image">
-                  {task.imageUrl ? (
+                  {task.imageUrl && !imageLoadFailed ? (
                     <img
-                      src={task.imageUrl}
-                      alt={`Realistic text-free illustration for ${task.title}`}
+                      src={`${task.imageUrl}${task.imageUrl.includes("?") ? "&" : "?"}v=${task.imageVersion ?? 0}&retry=${imageRetry}`}
+                      alt={`Text-free worksite illustration for ${task.title}`}
+                      onError={() => setImageLoadFailed(true)}
                     />
                   ) : (
-                    <div>
-                      <Loader2 className={task.imageStatus !== "failed" ? "spin" : ""} />
+                    <div aria-live="polite">
+                      {imageLoadFailed ? (
+                        <AlertTriangle />
+                      ) : (
+                        <Loader2 className={task.imageStatus !== "failed" ? "spin" : ""} />
+                      )}
                       <b>
-                        {task.imageStatus === "failed"
-                          ? "Illustration failed"
-                          : "Generating illustration…"}
+                        {imageLoadFailed
+                          ? "Illustration could not be displayed"
+                          : task.imageStatus === "failed"
+                            ? "Illustration failed"
+                            : "Generating illustration…"}
                       </b>
                       <p>
-                        {task.imageStatus === "failed"
-                          ? task.imageError
-                          : "This may take up to one minute."}
+                        {imageLoadFailed
+                          ? "The image is ready, but the browser could not load it. Try again."
+                          : task.imageStatus === "failed"
+                            ? task.imageError
+                            : "This may take up to one minute."}
                       </p>
+                      {imageLoadFailed && (
+                        <button
+                          type="button"
+                          className="button secondary"
+                          onClick={() => {
+                            setImageRetry((value) => value + 1);
+                            setImageLoadFailed(false);
+                          }}
+                        >
+                          <RefreshCw /> Try loading again
+                        </button>
+                      )}
                     </div>
                   )}
                   <span className={`image-status ${task.imageStatus}`}>{task.imageStatus}</span>

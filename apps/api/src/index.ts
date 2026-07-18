@@ -474,7 +474,10 @@ const app = new Elysia()
             "Shared training scenario not found.",
           )
         : await taskAccess(params.id, user.id);
-      return prisma.task.create({
+      const storedImageKey = source.imageUrl?.startsWith("/api/files/")
+        ? source.imageUrl.slice("/api/files/".length).split("?", 1)[0]
+        : null;
+      const duplicate = await prisma.task.create({
         data: {
           title: `${source.title} (copy)`,
           situation: source.situation,
@@ -484,15 +487,45 @@ const app = new Elysia()
           tools: source.tools,
           notes: source.notes,
           imagePrompt: source.imagePrompt,
-          imageUrl: source.imageUrl,
-          imageStatus: source.imageStatus,
-          imageVersion: source.imageVersion,
+          imageUrl: storedImageKey ? null : source.imageUrl,
+          imageStatus: storedImageKey ? "pending" : source.imageStatus,
+          imageVersion: storedImageKey ? 0 : source.imageVersion,
           imageGenerationMode: "prompt",
           visualStyle: source.visualStyle,
           shareToken: shareToken(),
           creatorId: user.id,
         },
       });
+      if (!storedImageKey) return duplicate;
+      try {
+        const storedImage = await getStoredFile(storedImageKey);
+        if (!storedImage) throw new Error("The source illustration file is unavailable.");
+        const imageVersion = 1;
+        const duplicateImageKey = `task-${duplicate.id}-v${imageVersion}.png`;
+        await putStoredFile(
+          duplicateImageKey,
+          storedImage.bytes,
+          storedImage.contentType || "image/png",
+        );
+        return prisma.task.update({
+          where: { id: duplicate.id },
+          data: {
+            imageUrl: `/api/files/${duplicateImageKey}`,
+            imageStatus: "ready",
+            imageError: null,
+            imageVersion,
+          },
+        });
+      } catch (error) {
+        console.warn("Could not copy task illustration", error);
+        return prisma.task.update({
+          where: { id: duplicate.id },
+          data: {
+            imageStatus: "failed",
+            imageError: "The illustration could not be copied. Generate a new illustration.",
+          },
+        });
+      }
     },
     { query: t.Object({ token: t.Optional(t.String({ minLength: 8, maxLength: 200 })) }) },
   )

@@ -1,6 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 
 const password = "safe-scenario-ux-password";
 const uniqueEmail = () =>
@@ -147,4 +148,114 @@ test("persists a private reference image and selected visual style", async ({ pa
     imageGenerationMode: "prompt",
   });
   expect((await page.request.delete(`/api/tasks/${task.id}`)).ok()).toBeTruthy();
+});
+
+test("shows a completed generated illustration on the scenario page", async ({ page }) => {
+  const created = await page.request.post("/api/tasks", {
+    data: {
+      title: "Completed illustration display",
+      situation: "A worker prepares equipment in a shared work area.",
+      deferImageGeneration: true,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const task = (await created.json()) as { id: string };
+  const imageKey = `task-${task.id}-v1.png`;
+  const imagePath = resolve(process.cwd(), "apps/api/storage", imageKey);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const prisma = new PrismaClient();
+  try {
+    await mkdir(resolve(process.cwd(), "apps/api/storage"), { recursive: true });
+    await writeFile(imagePath, png);
+    await prisma.task.update({
+      where: { id: task.id },
+      data: {
+        imageUrl: `/api/files/${imageKey}`,
+        imageStatus: "ready",
+        imageVersion: 1,
+      },
+    });
+
+    const response = await page.request.get(`/api/files/${imageKey}`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toBe("image/png");
+
+    await page.goto(`/tasks/${task.id}`);
+    const illustration = page.getByRole("img", {
+      name: "Text-free worksite illustration for Completed illustration display",
+    });
+    await expect(illustration).toBeVisible();
+    await expect
+      .poll(() => illustration.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBeGreaterThan(0);
+  } finally {
+    await page.request.delete(`/api/tasks/${task.id}`).catch(() => undefined);
+    await prisma.$disconnect();
+    await rm(imagePath, { force: true });
+  }
+});
+
+test("shows the illustration to the owner of a duplicated shared scenario", async ({
+  browser,
+  page,
+}) => {
+  const created = await page.request.post("/api/tasks", {
+    data: {
+      title: "Shared illustration source",
+      situation: "A worker prepares equipment in a shared work area.",
+      deferImageGeneration: true,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const source = (await created.json()) as { id: string; shareToken: string };
+  const imageKey = `task-${source.id}-v1.png`;
+  const imagePath = resolve(process.cwd(), "apps/api/storage", imageKey);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const prisma = new PrismaClient();
+  const recipientContext = await browser.newContext();
+  const recipient = await recipientContext.newPage();
+  let duplicateId = "";
+  try {
+    await mkdir(resolve(process.cwd(), "apps/api/storage"), { recursive: true });
+    await writeFile(imagePath, png);
+    await prisma.task.update({
+      where: { id: source.id },
+      data: {
+        imageUrl: `/api/files/${imageKey}`,
+        imageStatus: "ready",
+        imageVersion: 1,
+      },
+    });
+
+    await signUp(recipient);
+    const duplicate = await recipient.request.post(
+      `/api/tasks/${source.id}/duplicate?token=${encodeURIComponent(source.shareToken)}`,
+    );
+    expect(duplicate.status()).toBe(200);
+    const duplicateBody = (await duplicate.json()) as { id: string; imageUrl: string };
+    duplicateId = duplicateBody.id;
+    expect(duplicateBody.imageUrl).toBe(`/api/files/task-${duplicateId}-v1.png`);
+
+    await recipient.goto(`/tasks/${duplicateId}`);
+    const illustration = recipient.getByRole("img", {
+      name: "Text-free worksite illustration for Shared illustration source (copy)",
+    });
+    await expect(illustration).toBeVisible();
+    await expect
+      .poll(() => illustration.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBeGreaterThan(0);
+  } finally {
+    if (duplicateId)
+      await recipient.request.delete(`/api/tasks/${duplicateId}`).catch(() => undefined);
+    await page.request.delete(`/api/tasks/${source.id}`).catch(() => undefined);
+    await recipientContext.close();
+    await prisma.$disconnect();
+    await rm(imagePath, { force: true });
+  }
 });
