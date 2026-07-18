@@ -1,10 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import {
-  expect,
-  test,
   type APIRequestContext,
   type BrowserContext,
+  expect,
   type Page,
+  test,
 } from "@playwright/test";
 
 const password = "safe-collaboration-password";
@@ -94,32 +94,27 @@ test("recovers signed-in stale links and provides the guided scenario tutorial",
   await expect(page.getByRole("status")).toContainText("returned to your dashboard");
 
   await page.getByRole("button", { name: "Prepare a scenario" }).click();
-  await expect(page).toHaveURL("/tasks/new?tutorial=1");
-  const tutorial = page.getByRole("dialog", { name: "Start with the activity and situation" });
+  await expect(page).toHaveURL("/tasks/new");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show setup guide" }).click();
+  const tutorial = page.getByRole("dialog", { name: "Name the work" });
   await expect(tutorial).toBeVisible();
-  await expect(tutorial.getByLabel("Step 1 of 4")).toBeVisible();
+  await expect(tutorial.getByLabel("Step 1 of 3")).toBeVisible();
   await expect(
     tutorial.getByText("Forklift operation in a warehouse", { exact: false }),
   ).toBeVisible();
 
   await tutorial.getByRole("button", { name: "Next step" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Add the place, people, and equipment" }),
-  ).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Describe the situation" })).toBeVisible();
   await page.getByRole("button", { name: "Next step" }).click();
-  await page.getByRole("button", { name: "Next step" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Create the illustration, then review it" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Start my scenario" }).click();
+  await expect(page.getByRole("dialog", { name: "Choose an image starting point" })).toBeVisible();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByLabel("Work activity name")).toBeFocused();
+  await expect(page.getByLabel("Work activity", { exact: true })).toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Setup tutorial" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Start with the activity and situation" }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "Show setup guide" }).click();
+  await expect(page.getByRole("dialog", { name: "Name the work" })).toBeVisible();
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);

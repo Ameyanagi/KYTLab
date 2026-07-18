@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  controlLabels,
+  type DashboardData,
+  enContent,
+  riskBand,
+  roundMeta,
+  type SessionState,
+  type TeamSummary,
+} from "@kytlab/shared";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,6 +15,7 @@ import {
   ClipboardList,
   FileText,
   Image,
+  ImagePlus,
   Loader2,
   LogOut,
   Moon,
@@ -19,15 +28,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import {
-  controlLabels,
-  enContent,
-  riskBand,
-  roundMeta,
-  type DashboardData,
-  type SessionState,
-  type TeamSummary,
-} from "@kytlab/shared";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { SessionApp, useDialogFocus } from "./App";
 
 type User = { id: string; name: string; email: string };
@@ -40,9 +41,12 @@ type Task = {
   people: string;
   tools: string;
   notes: string;
+  visualStyle?: "illustration" | "photorealistic" | "training_render";
   imageUrl: string | null;
   imageStatus: "pending" | "generating" | "ready" | "failed";
   imageError?: string | null;
+  sourceImageUrl?: string | null;
+  sourceImageName?: string | null;
   shareToken?: string;
   shared?: boolean;
   sessions?: Array<{
@@ -54,12 +58,64 @@ type Task = {
 };
 type LibraryScenario = Task & { industry: string; modelAnswers: unknown };
 
+const fallbackTemplates: LibraryScenario[] = [
+  {
+    id: "template-forklift",
+    title: "Forklift operation in a warehouse",
+    situation:
+      "A loaded forklift travels through an aisle shared with pedestrians, and the load restricts the operator’s forward view.",
+    background: "",
+    location: "",
+    people: "",
+    tools: "",
+    notes: "",
+    visualStyle: "illustration",
+    imageUrl: null,
+    imageStatus: "pending",
+    industry: "Logistics",
+    modelAnswers: {},
+  },
+  {
+    id: "template-scaffold",
+    title: "Exterior work from a scaffold",
+    situation:
+      "A worker paints an exterior wall from a scaffold where materials are stored near the platform edge.",
+    background: "",
+    location: "",
+    people: "",
+    tools: "",
+    notes: "",
+    visualStyle: "illustration",
+    imageUrl: null,
+    imageStatus: "pending",
+    industry: "Construction",
+    modelAnswers: {},
+  },
+  {
+    id: "template-transfer",
+    title: "Transfer from bed to wheelchair",
+    situation:
+      "A care worker helps a person move from a bed to a wheelchair in a compact patient room.",
+    background: "",
+    location: "",
+    people: "",
+    tools: "",
+    notes: "",
+    visualStyle: "illustration",
+    imageUrl: null,
+    imageStatus: "pending",
+    industry: "Care work",
+    modelAnswers: {},
+  },
+];
+
 const request = async <T,>(path: string, options?: RequestInit): Promise<T> => {
   let response: Response;
   try {
     response = await fetch(path, {
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers:
+        options?.body instanceof FormData ? undefined : { "Content-Type": "application/json" },
       ...options,
     });
   } catch {
@@ -200,37 +256,28 @@ function ErrorPanel({ message, retry }: { message: string; retry?: () => void })
   );
 }
 
+const GUIDE_DISABLED_KEY = "kyt-scenario-guide-disabled";
+
 const tutorialSteps = [
   {
-    eyebrow: "Step 1 · Define the normal work",
-    title: "Start with the activity and situation",
-    body: "Name the work people will recognize, then describe what normally happens. These two fields are required and anchor both the illustration and the team discussion.",
-    example:
-      "Example: Forklift operation in a warehouse — carrying a pallet through a shared aisle during normal outbound work.",
+    eyebrow: "Step 1 of 3",
+    title: "Name the work",
+    body: "Use the activity your team would say aloud.",
+    example: "Forklift operation in a warehouse",
     focusId: "scenario-title",
   },
   {
-    eyebrow: "Step 2 · Build the scene",
-    title: "Add the place, people, and equipment",
-    body: "Describe who is present, where they are working, and the machinery or tools in use. Concrete spatial details help the generated illustration feel realistic.",
-    example:
-      "Example: Outbound aisle; one forklift operator and one pedestrian picker; counterbalance forklift and loaded pallet.",
-    focusId: "scenario-location",
+    eyebrow: "Step 2 of 3",
+    title: "Describe the situation",
+    body: "Say what is happening and what the team should notice.",
+    example: "A loaded forklift travels through an aisle shared with pedestrians.",
+    focusId: "scenario-situation",
   },
   {
-    eyebrow: "Step 3 · Add today’s context",
-    title: "Explain what is unusual or constrained",
-    body: "Use Background for workload, timing, layout, or other conditions that differ from normal. Use Additional notes for anything the facilitator should know.",
-    example:
-      "Example: Pedestrian and vehicle routes are not clearly separated, and the dispatch area is busier than usual.",
-    focusId: "scenario-background",
-  },
-  {
-    eyebrow: "Step 4 · Generate and verify",
-    title: "Create the illustration, then review it",
-    body: "KYTLab will generate a realistic, text-free scene. Check it with the team before starting Round 1—the image is discussion material, not definitive evidence.",
-    example:
-      "After generation, confirm the people, equipment, layout, and relevant work conditions are useful for the discussion.",
+    eyebrow: "Step 3 of 3",
+    title: "Choose an image starting point",
+    body: "Choose a style, then generate from text or add an existing image.",
+    example: "Review the result before Round 1.",
     focusId: "scenario-title",
   },
 ] as const;
@@ -238,9 +285,13 @@ const tutorialSteps = [
 function ScenarioTutorial({
   open,
   onClose,
+  disableAutomatic,
+  onDisableAutomaticChange,
 }: {
   open: boolean;
   onClose: (focusId?: string) => void;
+  disableAutomatic: boolean;
+  onDisableAutomaticChange: (disabled: boolean) => void;
 }) {
   const [step, setStep] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -273,10 +324,7 @@ function ScenarioTutorial({
             <X />
           </button>
         </header>
-        <section
-          className="tutorial-progress"
-          aria-label={`Step ${step + 1} of ${tutorialSteps.length}`}
-        >
+        <section className="tutorial-progress" aria-label={`Step ${step + 1} of 3`}>
           {tutorialSteps.map((item, index) => (
             <span key={item.title} className={index <= step ? "active" : ""} />
           ))}
@@ -286,21 +334,18 @@ function ScenarioTutorial({
           <h2 id="scenario-tutorial-title">{current.title}</h2>
           <p id="scenario-tutorial-description">{current.body}</p>
           <blockquote>{current.example}</blockquote>
-          <section className="tutorial-overview" aria-label="Scenario setup steps">
-            {tutorialSteps.map((item, index) => (
-              <span key={item.title} className={index === step ? "current" : ""}>
-                <b>{index + 1}</b>
-                {item.title}
-              </span>
-            ))}
-          </section>
+          <label className="tutorial-preference">
+            <input
+              type="checkbox"
+              checked={disableAutomatic}
+              onChange={(event) => onDisableAutomaticChange(event.target.checked)}
+            />
+            Don’t show automatically
+          </label>
         </div>
         <footer>
           <button className="button ghost" disabled={step === 0} onClick={() => setStep(step - 1)}>
             Back
-          </button>
-          <button className="button secondary" onClick={() => onClose(current.focusId)}>
-            Go to this field
           </button>
           {step < tutorialSteps.length - 1 ? (
             <button className="button primary" onClick={() => setStep(step + 1)}>
@@ -308,7 +353,7 @@ function ScenarioTutorial({
             </button>
           ) : (
             <button className="button primary" onClick={() => onClose("scenario-title")}>
-              Start my scenario
+              Start
             </button>
           )}
         </footer>
@@ -580,7 +625,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
             <h1>Good to see you, {user.name.split(" ")[0]}.</h1>
             <p>Prepare a worksite scene or continue a team session.</p>
           </div>
-          <button className="button primary large" onClick={() => go("/tasks/new?tutorial=1")}>
+          <button className="button primary large" onClick={() => go("/tasks/new")}>
             <Plus /> Prepare a scenario
           </button>
         </section>
@@ -644,7 +689,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                     <small>REUSABLE</small>
                     <h2>Training scenarios</h2>
                   </div>
-                  <button className="text-button" onClick={() => go("/tasks/new?tutorial=1")}>
+                  <button className="text-button" onClick={() => go("/tasks/new")}>
                     <Plus /> New
                   </button>
                 </header>
@@ -746,35 +791,123 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   );
 }
 
-const fieldNames: Array<[keyof Task, string, string]> = [
-  ["title", "Work activity name", "Forklift operation in a warehouse"],
-  [
-    "situation",
-    "Situation description",
-    "Describe the work as it normally occurs and the conditions participants should discuss.",
-  ],
-  ["location", "Work area", "Warehouse loading aisle"],
-  ["people", "People involved", "Forklift operator and pedestrian"],
-  ["tools", "Machinery and tools", "Counterbalance forklift and pallet"],
-  ["background", "Background", "What is unusual, busy, constrained, or different today?"],
-  ["notes", "Additional notes", "Anything else the facilitator should know"],
-];
+function TemplatePicker({
+  open,
+  templates,
+  onChoose,
+  onClose,
+}: {
+  open: boolean;
+  templates: LibraryScenario[];
+  onChoose: (template: LibraryScenario) => void;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, onClose, open);
+  if (!open) return null;
+  return (
+    <div className="modal-backdrop template-backdrop" role="presentation">
+      <div
+        className="template-modal"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="template-picker-title"
+      >
+        <header>
+          <div>
+            <small>QUICK START</small>
+            <h2 id="template-picker-title">Choose a scenario template</h2>
+          </div>
+          <button className="icon-button" aria-label="Close template picker" onClick={onClose}>
+            <X />
+          </button>
+        </header>
+        <div className="template-options">
+          {templates.map((template) => (
+            <button key={template.id} type="button" onClick={() => onChoose(template)}>
+              {template.imageUrl ? <img src={template.imageUrl} alt="" /> : <Image />}
+              <span>
+                <small>{template.industry}</small>
+                <b>{template.title}</b>
+                <p>{template.situation}</p>
+              </span>
+            </button>
+          ))}
+          {!templates.length && <p>No templates are available yet.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
-function ScenarioForm({ existing, onSaved }: { existing?: Task; onSaved: (task: Task) => void }) {
+function ScenarioForm({
+  existing,
+  templates = [],
+  onSaved,
+}: {
+  existing?: Task;
+  templates?: LibraryScenario[];
+  onSaved: (task: Task) => void;
+}) {
   const [values, setValues] = useState<Partial<Task>>(existing ?? {});
+  const [sourceImage, setSourceImage] = useState<File | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<string | null>(
+    existing?.sourceImageUrl ?? null,
+  );
+  const [serverSourceRemoved, setServerSourceRemoved] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!sourceImage) {
+      setSourcePreview(serverSourceRemoved ? null : (existing?.sourceImageUrl ?? null));
+      return;
+    }
+    const preview = URL.createObjectURL(sourceImage);
+    setSourcePreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [sourceImage, existing?.sourceImageUrl, serverSourceRemoved]);
+  const chooseImage = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setError("Choose a PNG, JPEG, or WebP image.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("Choose an image that is 10 MB or smaller.");
+      event.target.value = "";
+      return;
+    }
+    setError("");
+    setSourceImage(file);
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
-      onSaved(
-        await request<Task>(existing ? `/api/tasks/${existing.id}` : "/api/tasks", {
-          method: existing ? "PATCH" : "POST",
-          body: JSON.stringify(values),
+      let saved = await request<Task>(existing ? `/api/tasks/${existing.id}` : "/api/tasks", {
+        method: existing ? "PATCH" : "POST",
+        body: JSON.stringify({
+          ...values,
+          ...(!existing && sourceImage ? { deferImageGeneration: true } : {}),
         }),
-      );
+      });
+      if (sourceImage) {
+        const upload = new FormData();
+        upload.append("image", sourceImage);
+        saved = await request<Task>(`/api/tasks/${saved.id}/source-image`, {
+          method: "POST",
+          body: upload,
+        });
+        await request(`/api/tasks/${saved.id}/generate-image`, { method: "POST" });
+        saved = { ...saved, imageStatus: "generating" };
+      }
+      onSaved(saved);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save the scenario");
     } finally {
@@ -783,28 +916,126 @@ function ScenarioForm({ existing, onSaved }: { existing?: Task; onSaved: (task: 
   };
   return (
     <form className="scenario-form" onSubmit={submit}>
-      {fieldNames.map(([key, label, placeholder], index) => (
-        <label key={key} className={index < 2 || key === "notes" ? "wide" : ""}>
-          {label}
-          {key === "situation" || key === "background" || key === "notes" ? (
-            <textarea
-              id={`scenario-${key}`}
-              value={String(values[key] ?? "")}
-              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-              placeholder={placeholder}
-              required={key === "situation"}
-            />
-          ) : (
-            <input
-              id={`scenario-${key}`}
-              value={String(values[key] ?? "")}
-              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-              placeholder={placeholder}
-              required={key === "title"}
-            />
-          )}
-        </label>
-      ))}
+      {!existing && (
+        <div className="scenario-start wide">
+          <div>
+            <small>OPTIONAL</small>
+            <b>Need a starting point?</b>
+          </div>
+          <button type="button" className="button secondary" onClick={() => setTemplateOpen(true)}>
+            <FileText /> Start from a template
+          </button>
+        </div>
+      )}
+      <div className="scenario-field wide">
+        <label htmlFor="scenario-title">Work activity</label>
+        <input
+          id="scenario-title"
+          value={String(values.title ?? "")}
+          onChange={(event) => setValues({ ...values, title: event.target.value })}
+          placeholder="Forklift operation in a warehouse"
+          required
+        />
+      </div>
+      <div className="scenario-field wide">
+        <label htmlFor="scenario-situation">Situation description</label>
+        <textarea
+          id="scenario-situation"
+          value={String(values.situation ?? "")}
+          onChange={(event) => setValues({ ...values, situation: event.target.value })}
+          placeholder="A loaded forklift travels through an aisle shared with pedestrians."
+          required
+        />
+      </div>
+      <div className="scenario-style-field wide">
+        <label htmlFor="scenario-visual-style">Visual style</label>
+        <select
+          id="scenario-visual-style"
+          value={values.visualStyle ?? "illustration"}
+          onChange={(event) =>
+            setValues({
+              ...values,
+              visualStyle: event.target.value as NonNullable<Task["visualStyle"]>,
+            })
+          }
+        >
+          <option value="illustration">Safety illustration (recommended)</option>
+          <option value="photorealistic">Photorealistic</option>
+          <option value="training_render">3D training render</option>
+        </select>
+        <small>Illustration keeps hazards legible without looking like a staged accident.</small>
+      </div>
+      <section className="reference-image-field wide">
+        <div>
+          <span className="reference-image-icon">
+            <ImagePlus />
+          </span>
+          <span>
+            <b id="reference-image-title">Use an existing image</b>
+            <small>Optional · PNG, JPEG, or WebP · up to 10 MB</small>
+          </span>
+        </div>
+        <input
+          ref={imageInputRef}
+          className="sr-only"
+          type="file"
+          aria-label="Use an existing image"
+          accept="image/png,image/jpeg,image/webp"
+          onChange={chooseImage}
+        />
+        {sourcePreview ? (
+          <div className="reference-image-preview">
+            <img src={sourcePreview} alt="Reference for the generated worksite illustration" />
+            <span>
+              <b>{sourceImage?.name ?? existing?.sourceImageName ?? "Current reference image"}</b>
+              <small>The generated scene will keep this image as its visual starting point.</small>
+            </span>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => imageInputRef.current?.click()}
+            >
+              Replace image
+            </button>
+            <button
+              type="button"
+              className="button ghost"
+              onClick={async () => {
+                if (existing?.sourceImageUrl && !serverSourceRemoved) {
+                  try {
+                    await request(`/api/tasks/${existing.id}/source-image`, { method: "DELETE" });
+                    setServerSourceRemoved(true);
+                  } catch (reason) {
+                    setError(
+                      reason instanceof Error ? reason.message : "Could not remove the image",
+                    );
+                    return;
+                  }
+                }
+                setSourceImage(null);
+                setSourcePreview(null);
+                if (imageInputRef.current) imageInputRef.current.value = "";
+              }}
+            >
+              Remove image
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="reference-image-drop"
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <ImagePlus />
+            <span>
+              <b>Add a reference image</b>
+              <small>
+                AI will adapt it to the situation instead of starting from a blank canvas.
+              </small>
+            </span>
+          </button>
+        )}
+      </section>
       {error && (
         <p className="form-error wide" role="alert">
           <AlertTriangle />
@@ -820,20 +1051,54 @@ function ScenarioForm({ existing, onSaved }: { existing?: Task; onSaved: (task: 
           {existing ? "Save changes" : "Generate worksite illustration"}
         </button>
       </div>
+      <TemplatePicker
+        open={templateOpen}
+        templates={templates}
+        onClose={() => setTemplateOpen(false)}
+        onChoose={(template) => {
+          setValues({
+            title: template.title,
+            situation: template.situation,
+            background: template.background,
+            location: template.location,
+            people: template.people,
+            tools: template.tools,
+            notes: template.notes,
+            visualStyle: template.visualStyle ?? "illustration",
+          });
+          setTemplateOpen(false);
+          window.requestAnimationFrame(() => document.getElementById("scenario-title")?.focus());
+        }}
+      />
     </form>
   );
 }
 
 function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void }) {
-  const [showTutorial, setShowTutorial] = useState(
-    () => new URLSearchParams(location.search).get("tutorial") === "1",
+  const [templates, setTemplates] = useState<LibraryScenario[]>([]);
+  const [disableAutomaticGuide, setDisableAutomaticGuide] = useState(
+    () => localStorage.getItem(GUIDE_DISABLED_KEY) === "true",
   );
+  const [showTutorial, setShowTutorial] = useState(
+    () =>
+      new URLSearchParams(location.search).get("tutorial") === "1" &&
+      localStorage.getItem(GUIDE_DISABLED_KEY) !== "true",
+  );
+  useEffect(() => {
+    request<LibraryScenario[]>("/api/scenarios")
+      .then((items) => setTemplates(items.length ? items : fallbackTemplates))
+      .catch(() => setTemplates(fallbackTemplates));
+  }, []);
   const closeTutorial = useCallback((focusId?: string) => {
     setShowTutorial(false);
     const url = new URL(location.href);
     url.searchParams.delete("tutorial");
     history.replaceState({}, "", `${url.pathname}${url.search}`);
     if (focusId) window.requestAnimationFrame(() => document.getElementById(focusId)?.focus());
+  }, []);
+  const updateGuidePreference = useCallback((disabled: boolean) => {
+    setDisableAutomaticGuide(disabled);
+    localStorage.setItem(GUIDE_DISABLED_KEY, String(disabled));
   }, []);
   return (
     <div className="portal-page">
@@ -849,15 +1114,15 @@ function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void })
             </span>
             <h1>Prepare the training scenario</h1>
             <p>
-              Describe the normal work, the area, people, equipment, and unusual conditions. AI will
-              create a realistic, text-free illustration for discussion.
+              Name the work and describe the situation. AI will create a realistic, text-free
+              illustration for discussion.
             </p>
           </div>
           <button className="button secondary" onClick={() => setShowTutorial(true)}>
-            <BookOpen /> Setup tutorial
+            <BookOpen /> Show setup guide
           </button>
         </div>
-        <ScenarioForm onSaved={(task) => go(`/tasks/${task.id}`)} />
+        <ScenarioForm templates={templates} onSaved={(task) => go(`/tasks/${task.id}`)} />
         <div className="disclaimer">
           <ShieldCheck />
           <p>
@@ -866,7 +1131,12 @@ function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void })
           </p>
         </div>
       </main>
-      <ScenarioTutorial open={showTutorial} onClose={closeTutorial} />
+      <ScenarioTutorial
+        open={showTutorial}
+        onClose={closeTutorial}
+        disableAutomatic={disableAutomaticGuide}
+        onDisableAutomaticChange={updateGuidePreference}
+      />
     </div>
   );
 }

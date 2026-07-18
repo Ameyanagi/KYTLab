@@ -1,18 +1,31 @@
+import type { VisualStyle } from "./contracts";
+
 export interface ImagePromptScenario {
   title: string;
   situation: string;
-  location: string;
-  people: string;
-  tools: string;
-  notes: string;
+  visualStyle?: VisualStyle;
+  location?: string;
+  people?: string;
+  tools?: string;
+  notes?: string;
 }
 
 export const NO_TEXT_DIRECTIVE =
   "CRITICAL: Do not include any text, letters, words, numbers, captions, labels, speech bubbles, written signs, logos, or watermarks anywhere in the image. Use blank signs or text-free pictograms where necessary.";
 
-const value = (input: string) => input.trim() || "Not specified";
+const value = (input?: string) => input?.trim() || "Not specified";
+
+const styleInstructions: Record<VisualStyle, string> = {
+  illustration:
+    "A detailed, realistic editorial illustration with natural proportions, materials, lighting, and spatial depth.",
+  photorealistic:
+    "A photorealistic documentary-style workplace scene with natural lighting, credible materials, and lifelike people.",
+  training_render:
+    "A polished 3D safety-training render with realistic proportions, clear depth, and highly legible equipment and body posture.",
+};
 
 export function buildImagePrompt(scenario: ImagePromptScenario) {
+  const visualStyle = scenario.visualStyle ?? "illustration";
   return `You create clear worksite illustrations for workplace-safety training.
 
 Create a landscape illustration for a KYT (Hazard Prediction Training) discussion.
@@ -33,7 +46,9 @@ Machinery and tools: ${value(scenario.tools)}
 Additional context: ${value(scenario.notes)}
 
 Visual style:
-- Realistic, professional workplace-safety training image.
+- Selected visual style: ${visualStyle}.
+- ${styleInstructions[visualStyle]}
+- Professional workplace-safety training image; never glamorize unsafe behavior.
 - Legible people, equipment, worksite structure, and potential hazard locations.
 - Landscape 3:2 composition with a slightly elevated viewpoint.
 

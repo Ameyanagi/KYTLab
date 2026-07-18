@@ -1,28 +1,70 @@
-import { prisma } from "./prisma";
+import { buildImagePrompt, type ImageGenerationRequest, type VisualStyle } from "@kytlab/shared";
 import { Prisma } from "@prisma/client";
-import { buildImagePrompt } from "@kytlab/shared";
-import { generateWorksiteIllustrationFromPrompt } from "./openai";
-import { publishSession } from "./realtime";
-import { putStoredFile } from "./storage";
 import { env } from "./env";
+import { PublicError } from "./http";
+import { buildSourceGuidedImagePrompt, generateWorksiteIllustrationFromPrompt } from "./openai";
+import { prisma } from "./prisma";
+import { publishSession } from "./realtime";
+import { getStoredFile, putStoredFile } from "./storage";
+
 let processing = false;
 
-export async function enqueueImage(taskId: string) {
+export type ImageGenerationMode = "prompt" | "source_image";
+
+export async function enqueueImage(taskId: string, request?: ImageGenerationRequest) {
   try {
     return await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${taskId} FOR UPDATE`;
       const active = await tx.imageJob.findFirst({
         where: { taskId, status: { in: ["queued", "running"] } },
       });
       if (active) return active;
       const task = await tx.task.findUniqueOrThrow({ where: { id: taskId } });
-      const prompt = buildImagePrompt(task);
+      const generationMode = (request?.mode ?? task.imageGenerationMode) as ImageGenerationMode;
+      if (!(["prompt", "source_image"] as const).includes(generationMode))
+        throw new PublicError(409, "Choose prompt or source-image generation.");
+      if (generationMode === "source_image" && !task.sourceImageKey)
+        throw new PublicError(
+          409,
+          "Upload a reference image before using source-image generation.",
+        );
+      if (
+        request?.mode === "source_image" &&
+        (request.sourceTaskId !== task.id || request.sourceImageVersion !== task.sourceImageVersion)
+      )
+        throw new PublicError(
+          409,
+          "The selected reference image has changed. Refresh the scenario and try again.",
+        );
+      const sourceImageKey = generationMode === "source_image" ? task.sourceImageKey : null;
+      const basePrompt = buildImagePrompt({
+        ...task,
+        visualStyle: task.visualStyle as VisualStyle,
+      });
+      const prompt =
+        generationMode === "source_image" ? buildSourceGuidedImagePrompt(basePrompt) : basePrompt;
       const imageVersion = task.imageVersion + 1;
       const imageKey = `task-${taskId}-v${imageVersion}.png`;
       await tx.task.update({
         where: { id: taskId },
-        data: { imageStatus: "generating", imageError: null, imagePrompt: prompt, imageVersion },
+        data: {
+          imageStatus: "generating",
+          imageError: null,
+          imagePrompt: prompt,
+          imageVersion,
+          imageGenerationMode: generationMode,
+        },
       });
-      return tx.imageJob.create({ data: { taskId, prompt, imageKey, imageVersion } });
+      return tx.imageJob.create({
+        data: {
+          taskId,
+          prompt,
+          imageKey,
+          imageVersion,
+          generationMode,
+          sourceImageKey,
+        },
+      });
     });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -51,7 +93,19 @@ async function processOne() {
     });
     if (!claimed.count) return;
     try {
-      const generated = await generateWorksiteIllustrationFromPrompt(job.prompt);
+      const source = job.sourceImageKey ? await getStoredFile(job.sourceImageKey) : null;
+      if (job.generationMode === "source_image" && !source)
+        throw new Error("The stored reference image is unavailable.");
+      const generated = await generateWorksiteIllustrationFromPrompt(
+        job.prompt,
+        source && job.sourceImageKey
+          ? {
+              bytes: source.bytes,
+              contentType: source.contentType,
+              fileName: job.sourceImageKey,
+            }
+          : undefined,
+      );
       await putStoredFile(job.imageKey, generated.bytes, "image/png");
       const task = await prisma.task.update({
         where: { id: job.taskId },

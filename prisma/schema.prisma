@@ -99,44 +99,54 @@ model TeamMember {
 }
 
 model Task {
-  id           String       @id @default(cuid())
-  title        String
-  situation    String
-  background   String       @default("")
-  location     String       @default("")
-  people       String       @default("")
-  tools        String       @default("")
-  notes        String       @default("")
-  imagePrompt  String       @default("")
-  imageUrl     String?
-  imageStatus  String       @default("pending")
-  imageError   String?
-  imageVersion Int          @default(0)
-  shareToken   String       @unique
-  creatorId    String
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  deletedAt    DateTime?
-  creator      User         @relation(fields: [creatorId], references: [id], onDelete: Restrict)
-  sessions     KytSession[]
-  imageJobs    ImageJob[]
+  id                   String       @id @default(cuid())
+  title                String
+  situation            String
+  background           String       @default("")
+  location             String       @default("")
+  people               String       @default("")
+  tools                String       @default("")
+  notes                String       @default("")
+  imagePrompt          String       @default("")
+  imageUrl             String?
+  imageStatus          String       @default("pending")
+  imageError           String?
+  imageVersion         Int          @default(0)
+  sourceImageKey       String?      @unique
+  sourceImageUrl       String?
+  sourceImageName      String?
+  sourceImageMimeType  String?
+  sourceImageSizeBytes Int?
+  sourceImageVersion   Int          @default(0)
+  imageGenerationMode  String       @default("prompt")
+  visualStyle          String       @default("illustration")
+  shareToken           String       @unique
+  creatorId            String
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+  deletedAt            DateTime?
+  creator              User         @relation(fields: [creatorId], references: [id], onDelete: Restrict)
+  sessions             KytSession[]
+  imageJobs            ImageJob[]
 
   @@index([creatorId, createdAt])
 }
 
 model ImageJob {
-  id           String   @id @default(cuid())
-  taskId       String
-  status       String   @default("queued")
-  attempts     Int      @default(0)
-  runAt        DateTime @default(now())
-  prompt       String
-  imageKey     String
-  imageVersion Int
-  error        String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  id             String   @id @default(cuid())
+  taskId         String
+  status         String   @default("queued")
+  attempts       Int      @default(0)
+  runAt          DateTime @default(now())
+  prompt         String
+  imageKey       String
+  imageVersion   Int
+  sourceImageKey String?
+  generationMode String   @default("prompt")
+  error          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  task           Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([status, runAt])
   @@index([taskId])
@@ -386,6 +396,7 @@ model Scenario {
   notes        String
   imageUrl     String?
   imagePrompt  String
+  visualStyle  String   @default("illustration")
   modelAnswers Json
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt

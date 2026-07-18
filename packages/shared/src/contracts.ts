@@ -11,6 +11,8 @@ export const roundSchema = z.union([
   z.literal(4),
 ]);
 export const imageStatusSchema = z.enum(["pending", "generating", "ready", "failed"]);
+export const visualStyleSchema = z.enum(["illustration", "photorealistic", "training_render"]);
+export type VisualStyle = z.infer<typeof visualStyleSchema>;
 export const sessionStatusSchema = z.enum(["active", "completed", "archived"]);
 export const aiSuggestionStatusSchema = z.enum(["pending", "adopted", "rejected"]);
 export const controlCategorySchema = z.enum([
@@ -48,17 +50,97 @@ export const teamMemberAddSchema = z
   })
   .strict();
 
+const optionalContext = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((value) => value || undefined)
+    .optional();
+
 export const taskCreateSchema = z
   .object({
     title: z.string().trim().min(1).max(200),
     situation: z.string().trim().min(1).max(3000),
-    background: z.string().trim().max(3000).default(""),
-    location: z.string().trim().max(500).default(""),
-    people: z.string().trim().max(500).default(""),
-    tools: z.string().trim().max(1000).default(""),
-    notes: z.string().trim().max(2000).default(""),
+    visualStyle: visualStyleSchema.default("illustration"),
+    background: optionalContext(3000),
+    location: optionalContext(500),
+    people: optionalContext(500),
+    tools: optionalContext(1000),
+    notes: optionalContext(2000),
   })
   .strict();
+
+export type TaskCreateInput = z.infer<typeof taskCreateSchema>;
+
+const internalImageUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(
+    (value) =>
+      value.startsWith("/") &&
+      !value.startsWith("//") &&
+      !value.includes("..") &&
+      !value.includes("\\") &&
+      [...value].every((character) => {
+        const code = character.charCodeAt(0);
+        return code > 31 && code !== 127;
+      }),
+    "Image URL must be a safe application-relative path.",
+  );
+
+/** A curated, server-owned preset that may safely prefill task creation. */
+export const taskTemplatePresetSchema = z
+  .object({
+    id: idSchema,
+    name: z.string().trim().min(1).max(100),
+    industry: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(500).optional(),
+    task: taskCreateSchema,
+    previewImageUrl: internalImageUrlSchema.optional(),
+  })
+  .strict();
+
+export type TaskTemplatePreset = z.infer<typeof taskTemplatePresetSchema>;
+
+/** Metadata returned by the server for an image already owned by a task. */
+export const sourceImageMetadataSchema = z
+  .object({
+    taskId: idSchema,
+    imageVersion: z.number().int().min(1),
+    imageUrl: internalImageUrlSchema,
+    mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+    sizeBytes: z
+      .number()
+      .int()
+      .positive()
+      .max(25 * 1024 * 1024),
+    width: z.number().int().positive().max(16_384).optional(),
+    height: z.number().int().positive().max(16_384).optional(),
+    etag: z.string().min(1).max(300).optional(),
+  })
+  .strict();
+
+export type SourceImageMetadata = z.infer<typeof sourceImageMetadataSchema>;
+
+/**
+ * Generation intent accepted from the browser. Source mode uses only an owned
+ * task/version reference; storage paths and remote URLs are never client input.
+ */
+export const imageGenerationRequestSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("prompt") }).strict(),
+  z
+    .object({
+      mode: z.literal("source_image"),
+      sourceTaskId: idSchema,
+      sourceImageVersion: z.number().int().min(1),
+    })
+    .strict(),
+]);
+
+export type ImageGenerationRequest = z.infer<typeof imageGenerationRequestSchema>;
 
 export const sessionCreateSchema = z
   .object({

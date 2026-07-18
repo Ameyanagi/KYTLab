@@ -5,7 +5,8 @@ KYTLab is a collaborative English application for standard four-round Hazard Pre
 The current build includes:
 
 - the Field Guide product design across public, dashboard, preparation, library, session, reference, and report URLs;
-- a guided, keyboard-accessible four-step tutorial for preparing new training scenarios;
+- an optional, concise three-step setup guide that remembers when automatic guidance is disabled;
+- streamlined two-field scenario creation with reusable templates and an existing-image starting point;
 - ElysiaJS API and Better Auth email/password authentication;
 - PostgreSQL persistence through Prisma and Redis-backed realtime presence/pub-sub;
 - team membership, invitation links, participant/facilitator permissions, and read-only records;

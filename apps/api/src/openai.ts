@@ -1,6 +1,3 @@
-import OpenAI from "openai";
-import type { z } from "zod";
-import { zodTextFormat } from "openai/helpers/zod";
 import {
   buildImagePrompt,
   finalReviewAiOutputSchema,
@@ -13,6 +10,9 @@ import {
   roundThreeAiOutputSchema,
   type SessionState,
 } from "@kytlab/shared";
+import OpenAI, { toFile, type Uploadable } from "openai";
+import { zodTextFormat } from "openai/helpers/zod";
+import type { z } from "zod";
 import { env } from "./env";
 import { PublicError } from "./http";
 
@@ -197,13 +197,57 @@ export async function generateWorksiteIllustration(
   return generateWorksiteIllustrationFromPrompt(buildImagePrompt(scenario));
 }
 
-export async function generateWorksiteIllustrationFromPrompt(prompt: string) {
-  const result = await client().images.generate({
+type WorksiteImageResult = { data?: Array<{ b64_json?: string | null }> };
+export type WorksiteImageReference = {
+  bytes: Uint8Array;
+  contentType: string;
+  fileName: string;
+};
+export type WorksiteImageProvider = {
+  generate(input: {
+    model: string;
+    prompt: string;
+    size: typeof env.OPENAI_IMAGE_SIZE;
+    quality: "medium";
+    output_format: "png";
+  }): Promise<WorksiteImageResult>;
+  edit(input: {
+    model: string;
+    image: Uploadable;
+    prompt: string;
+    size: typeof env.OPENAI_IMAGE_SIZE;
+    quality: "medium";
+    output_format: "png";
+  }): Promise<WorksiteImageResult>;
+};
+
+const openAiWorksiteImageProvider = (): WorksiteImageProvider => ({
+  generate: (input) => client().images.generate(input),
+  edit: (input) => client().images.edit(input),
+});
+
+export function buildSourceGuidedImagePrompt(prompt: string) {
+  return `${prompt}\n\nReference image guidance:\n- Treat the uploaded image as the primary composition and keep the work area recognizably the same.\n- Preserve the visible layout, equipment, tools, people, poses, viewing angle, and spatial relationships wherever they do not conflict with the scenario.\n- Make only the changes needed to match the work activity, stated situation, and selected visual style; do not unnecessarily rearrange or replace recognizable scene elements.\n- Keep potential hazard locations clear enough for a safety discussion without exaggerating the scene into an accident.\n- Ignore and do not reproduce any text, numbers, labels, logos, signs, or watermarks visible in the reference image.`;
+}
+
+export async function generateWorksiteIllustrationFromPrompt(
+  prompt: string,
+  reference?: WorksiteImageReference,
+  provider: WorksiteImageProvider = openAiWorksiteImageProvider(),
+) {
+  const common = {
     model: imageModel(),
     prompt,
     size: env.OPENAI_IMAGE_SIZE,
-    quality: "medium",
-  });
+    quality: "medium" as const,
+    output_format: "png" as const,
+  };
+  const result = reference
+    ? await provider.edit({
+        ...common,
+        image: await toFile(reference.bytes, reference.fileName, { type: reference.contentType }),
+      })
+    : await provider.generate(common);
   const encoded = result.data?.[0]?.b64_json;
   if (!encoded) throw new Error("The image provider returned no image data.");
   return { bytes: Buffer.from(encoded, "base64"), modelId: imageModel() };

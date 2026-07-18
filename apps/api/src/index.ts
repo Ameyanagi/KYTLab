@@ -1,19 +1,24 @@
-import { Elysia, t } from "elysia";
 import { cors } from "@elysiajs/cors";
-import type { Prisma } from "@prisma/client";
 import {
   gateForCompletion,
   gateForRound,
   hazardCreateSchema,
+  type ImageGenerationRequest,
+  type Round,
   ratioSchema,
   sessionJoinSchema,
-  type Round,
 } from "@kytlab/shared";
-import { auth } from "./auth";
-import { prisma } from "./prisma";
-import { PublicError, requireValue } from "./http";
+import type { Prisma } from "@prisma/client";
+import { Elysia, t } from "elysia";
 import { requireUser, sessionAccess, taskAccess, teamAccess } from "./access";
+import { enqueueAiSuggestion, startAiWorker } from "./aiJobs";
+import { auth } from "./auth";
 import { hydrateSession } from "./domain";
+import { env } from "./env";
+import { PublicError, requireValue } from "./http";
+import { enqueueImage, startImageWorker } from "./jobs";
+import { prisma } from "./prisma";
+import { rateLimit } from "./rateLimit";
 import {
   onlineUsers,
   publishSession,
@@ -22,12 +27,9 @@ import {
   registerSocket,
   unregisterSocket,
 } from "./realtime";
-import { enqueueImage, startImageWorker } from "./jobs";
-import { getStoredFile, storageReady } from "./storage";
-import { rateLimit } from "./rateLimit";
+import { deleteStoredFile, getStoredFile, putStoredFile, storageReady } from "./storage";
+import { readTaskSourceImageUpload, taskSourceImageObjectKey } from "./taskSourceImage";
 import { serializable } from "./transactions";
-import { env } from "./env";
-import { enqueueAiSuggestion, startAiWorker } from "./aiJobs";
 
 const origins = env.WEB_ORIGIN;
 const safeTitle = (value: string) => value.trim().slice(0, 200);
@@ -196,6 +198,11 @@ const app = new Elysia()
           imageUrl: true,
           imageStatus: true,
           imageVersion: true,
+          sourceImageUrl: true,
+          sourceImageName: true,
+          sourceImageVersion: true,
+          imageGenerationMode: true,
+          visualStyle: true,
           createdAt: true,
           updatedAt: true,
           _count: { select: { sessions: true } },
@@ -224,6 +231,12 @@ const app = new Elysia()
         situation: task.situation,
         imageUrl: task.imageUrl,
         imageStatus: task.imageStatus,
+        imageVersion: task.imageVersion,
+        sourceImageUrl: task.sourceImageUrl,
+        sourceImageName: task.sourceImageName,
+        sourceImageVersion: task.sourceImageVersion,
+        imageGenerationMode: task.imageGenerationMode,
+        visualStyle: task.visualStyle,
         sessionCount: task._count.sessions,
         createdAt: task.createdAt.toISOString(),
         updatedAt: task.updatedAt.toISOString(),
@@ -300,6 +313,11 @@ const app = new Elysia()
           imageStatus: true,
           imageError: true,
           imageVersion: true,
+          sourceImageUrl: true,
+          sourceImageName: true,
+          sourceImageVersion: true,
+          imageGenerationMode: true,
+          visualStyle: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -315,7 +333,7 @@ const app = new Elysia()
     "/api/tasks",
     async ({ request, body, set }) => {
       const user = await requireUser(request);
-      await rateLimit(`image:${user.id}`, 3);
+      if (!body.deferImageGeneration) await rateLimit(`image:${user.id}`, 3);
       const task = await prisma.task.create({
         data: {
           title: body.title.trim(),
@@ -325,14 +343,17 @@ const app = new Elysia()
           people: body.people?.trim() ?? "",
           tools: body.tools?.trim() ?? "",
           notes: body.notes?.trim() ?? "",
+          visualStyle: body.visualStyle ?? "illustration",
           imagePrompt: "",
           imageStatus: "pending",
           shareToken: shareToken(),
           creatorId: user.id,
         },
       });
-      await enqueueImage(task.id);
-      set.status = 202;
+      if (!body.deferImageGeneration) {
+        await enqueueImage(task.id);
+        set.status = 202;
+      } else set.status = 201;
       return task;
     },
     {
@@ -344,14 +365,23 @@ const app = new Elysia()
         people: t.Optional(t.String({ maxLength: 500 })),
         tools: t.Optional(t.String({ maxLength: 1000 })),
         notes: t.Optional(t.String({ maxLength: 2000 })),
+        deferImageGeneration: t.Optional(t.Boolean()),
+        visualStyle: t.Optional(
+          t.Union([
+            t.Literal("illustration"),
+            t.Literal("photorealistic"),
+            t.Literal("training_render"),
+          ]),
+        ),
       }),
     },
   )
   .get("/api/tasks/:id", async ({ request, params }) => {
     const user = await requireUser(request);
     const task = await taskAccess(params.id, user.id);
+    const { sourceImageKey: _sourceImageKey, ...safeTask } = task;
     return {
-      ...task,
+      ...safeTask,
       sessions: await prisma.kytSession.findMany({
         where: { taskId: task.id },
         include: { team: true },
@@ -370,7 +400,17 @@ const app = new Elysia()
         404,
         "Shared training scenario not found.",
       );
-      const { shareToken: _shareToken, creatorId: _creatorId, ...shared } = task;
+      const {
+        shareToken: _shareToken,
+        creatorId: _creatorId,
+        sourceImageKey: _sourceImageKey,
+        sourceImageUrl: _sourceImageUrl,
+        sourceImageName: _sourceImageName,
+        sourceImageMimeType: _sourceImageMimeType,
+        sourceImageSizeBytes: _sourceImageSizeBytes,
+        sourceImageVersion: _sourceImageVersion,
+        ...shared
+      } = task;
       return {
         ...shared,
         imageUrl: shared.imageUrl
@@ -405,6 +445,11 @@ const app = new Elysia()
           people: t.String({ maxLength: 500 }),
           tools: t.String({ maxLength: 1000 }),
           notes: t.String({ maxLength: 2000 }),
+          visualStyle: t.Union([
+            t.Literal("illustration"),
+            t.Literal("photorealistic"),
+            t.Literal("training_render"),
+          ]),
         }),
       ),
     },
@@ -442,6 +487,8 @@ const app = new Elysia()
           imageUrl: source.imageUrl,
           imageStatus: source.imageStatus,
           imageVersion: source.imageVersion,
+          imageGenerationMode: "prompt",
+          visualStyle: source.visualStyle,
           shareToken: shareToken(),
           creatorId: user.id,
         },
@@ -449,14 +496,147 @@ const app = new Elysia()
     },
     { query: t.Object({ token: t.Optional(t.String({ minLength: 8, maxLength: 200 })) }) },
   )
-  .post("/api/tasks/:id/generate-image", async ({ request, params, set }) => {
+  .post("/api/tasks/:id/source-image", async ({ request, params, set }) => {
     const user = await requireUser(request);
     await taskAccess(params.id, user.id);
-    await rateLimit(`image:${user.id}`, 3);
-    await enqueueImage(params.id);
-    set.status = 202;
-    return { status: "queued" };
+    await rateLimit(`source-image-upload:${user.id}`, 10);
+    const earlyActive = await prisma.imageJob.findFirst({
+      where: { taskId: params.id, status: { in: ["queued", "running"] } },
+      select: { id: true },
+    });
+    if (earlyActive)
+      throw new PublicError(409, "Wait for the current illustration generation to finish.");
+    const uploaded = await readTaskSourceImageUpload(request);
+    const sourceImageKey = taskSourceImageObjectKey(params.id, uploaded.extension);
+    const sourceImageUrl = `/api/files/${sourceImageKey}`;
+    await putStoredFile(sourceImageKey, uploaded.bytes, uploaded.contentType);
+    let previousSourceImageKey: string | null = null;
+    try {
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${params.id} FOR UPDATE`;
+        const task = requireValue(
+          await tx.task.findFirst({
+            where: { id: params.id, creatorId: user.id, deletedAt: null },
+          }),
+          404,
+          "Training scenario not found.",
+        );
+        const active = await tx.imageJob.findFirst({
+          where: { taskId: params.id, status: { in: ["queued", "running"] } },
+          select: { id: true },
+        });
+        if (active)
+          throw new PublicError(409, "Wait for the current illustration generation to finish.");
+        previousSourceImageKey = task.sourceImageKey;
+        const sourceImageVersion = task.sourceImageVersion + 1;
+        return tx.task.update({
+          where: { id: task.id },
+          data: {
+            sourceImageKey,
+            sourceImageUrl,
+            sourceImageName: uploaded.fileName,
+            sourceImageMimeType: uploaded.contentType,
+            sourceImageSizeBytes: uploaded.bytes.byteLength,
+            sourceImageVersion,
+            imageGenerationMode: "source_image",
+          },
+          select: {
+            id: true,
+            imageUrl: true,
+            imageStatus: true,
+            imageError: true,
+            imageVersion: true,
+            sourceImageUrl: true,
+            sourceImageName: true,
+            sourceImageMimeType: true,
+            sourceImageSizeBytes: true,
+            sourceImageVersion: true,
+            imageGenerationMode: true,
+            updatedAt: true,
+          },
+        });
+      });
+      if (previousSourceImageKey && previousSourceImageKey !== sourceImageKey)
+        deleteStoredFile(previousSourceImageKey).catch((error) =>
+          console.warn("Could not remove replaced task source image", error),
+        );
+      set.status = 201;
+      return updated;
+    } catch (error) {
+      await deleteStoredFile(sourceImageKey).catch(() => undefined);
+      throw error;
+    }
   })
+  .delete("/api/tasks/:id/source-image", async ({ request, params }) => {
+    const user = await requireUser(request);
+    await taskAccess(params.id, user.id);
+    const sourceImageKey = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${params.id} FOR UPDATE`;
+      const task = requireValue(
+        await tx.task.findFirst({
+          where: { id: params.id, creatorId: user.id, deletedAt: null },
+        }),
+        404,
+        "Training scenario not found.",
+      );
+      const active = await tx.imageJob.findFirst({
+        where: { taskId: params.id, status: { in: ["queued", "running"] } },
+        select: { id: true },
+      });
+      if (active)
+        throw new PublicError(409, "Wait for the current illustration generation to finish.");
+      await tx.task.update({
+        where: { id: task.id },
+        data: {
+          sourceImageKey: null,
+          sourceImageUrl: null,
+          sourceImageName: null,
+          sourceImageMimeType: null,
+          sourceImageSizeBytes: null,
+          sourceImageVersion: 0,
+          imageGenerationMode: "prompt",
+        },
+      });
+      return task.sourceImageKey;
+    });
+    if (sourceImageKey)
+      await deleteStoredFile(sourceImageKey).catch((error) =>
+        console.warn("Could not remove task source image", error),
+      );
+    return {
+      id: params.id,
+      sourceImageUrl: null,
+      sourceImageName: null,
+      sourceImageVersion: 0,
+      imageGenerationMode: "prompt",
+    };
+  })
+  .post(
+    "/api/tasks/:id/generate-image",
+    async ({ request, params, body, set }) => {
+      const user = await requireUser(request);
+      await taskAccess(params.id, user.id);
+      await rateLimit(`image:${user.id}`, 3);
+      const job = await enqueueImage(
+        params.id,
+        body?.mode ? (body as ImageGenerationRequest) : undefined,
+      );
+      set.status = 202;
+      return { status: job.status, mode: job.generationMode, imageVersion: job.imageVersion };
+    },
+    {
+      body: t.Optional(
+        t.Union([
+          t.Object({ mode: t.Literal("prompt") }),
+          t.Object({
+            mode: t.Literal("source_image"),
+            sourceTaskId: t.String({ minLength: 1, maxLength: 200 }),
+            sourceImageVersion: t.Integer({ minimum: 1 }),
+          }),
+        ]),
+      ),
+    },
+  )
   .get("/api/sessions", async ({ request, query }) => {
     const user = await requireUser(request);
     const limit = Math.min(Number(query.limit ?? 10), 100);
@@ -1442,6 +1622,7 @@ const app = new Elysia()
         imagePrompt: source.imagePrompt,
         imageUrl: source.imageUrl,
         imageStatus: source.imageUrl ? "ready" : "pending",
+        visualStyle: source.visualStyle,
         shareToken: shareToken(),
         creatorId: user.id,
       },
@@ -1471,6 +1652,7 @@ const app = new Elysia()
           imagePrompt: source.imagePrompt,
           imageUrl: source.imageUrl ?? "/worksite-realistic.webp",
           imageStatus: "ready",
+          visualStyle: source.visualStyle,
           shareToken: shareToken(),
           creatorId: user.id,
         },
@@ -1560,7 +1742,19 @@ const app = new Elysia()
     "/api/files/:name",
     async ({ request, params, query }) => {
       const user = await requireUser(request);
-      if (!/^(?:task|scenario)-[a-zA-Z0-9_-]+\.png$/.test(params.name))
+      if (
+        !/^(?:task-[a-zA-Z0-9_-]+-v\d+\.png|task-[a-zA-Z0-9_-]+-source-[a-zA-Z0-9-]+\.(?:png|jpg|webp)|scenario-[a-zA-Z0-9_-]+\.png)$/.test(
+          params.name,
+        )
+      )
+        throw new PublicError(404, "File not found.");
+      const sourceTask = params.name.includes("-source-")
+        ? await prisma.task.findFirst({
+            where: { sourceImageKey: params.name, creatorId: user.id, deletedAt: null },
+            select: { id: true },
+          })
+        : null;
+      if (params.name.includes("-source-") && !sourceTask)
         throw new PublicError(404, "File not found.");
       const taskMatch = params.name.match(/^task-(.+)-v\d+\.png$/);
       if (taskMatch) {

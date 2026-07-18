@@ -1,7 +1,8 @@
-import { access, mkdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
+import { access, mkdir, stat, unlink } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   PutObjectCommand,
@@ -78,6 +79,19 @@ export async function getStoredFile(name: string) {
     contentType: file.type || "application/octet-stream",
     size: file.size,
   };
+}
+
+export async function deleteStoredFile(name: string) {
+  const objectName = safeObjectName(name);
+  if (bucket) {
+    await client().send(new DeleteObjectCommand({ Bucket: bucket, Key: objectName }));
+    return;
+  }
+  try {
+    await unlink(resolve(storageDir, objectName));
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") throw error;
+  }
 }
 
 export async function storageReady() {
