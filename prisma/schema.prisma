@@ -1,0 +1,392 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                   String                   @id
+  name                 String
+  email                String                   @unique
+  emailVerified        Boolean                  @default(false)
+  image                String?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+  sessions             Session[]
+  accounts             Account[]
+  teams                TeamMember[]
+  tasks                Task[]
+  participants         Participant[]
+  hazards              Hazard[]
+  measures             Measure[]
+  notes                SessionNote[]
+  aiSuggestions        AiSuggestion[]
+  annotations          Annotation[]
+  hazardPoints         HazardPoint[]
+  votes                Vote[]
+  actionGoals          ActionGoal[]
+  healthChecks         ParticipantHealthCheck[] @relation("HealthCheckUser")
+  recordedHealthChecks ParticipantHealthCheck[] @relation("HealthCheckRecorder")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String    @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime? @default(now())
+  updatedAt  DateTime? @updatedAt
+
+  @@index([identifier])
+}
+
+model Team {
+  id        String       @id @default(cuid())
+  name      String
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  members   TeamMember[]
+  sessions  KytSession[]
+}
+
+model TeamMember {
+  id        String   @id @default(cuid())
+  teamId    String
+  userId    String
+  role      String   @default("member")
+  createdAt DateTime @default(now())
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+}
+
+model Task {
+  id           String       @id @default(cuid())
+  title        String
+  situation    String
+  background   String       @default("")
+  location     String       @default("")
+  people       String       @default("")
+  tools        String       @default("")
+  notes        String       @default("")
+  imagePrompt  String       @default("")
+  imageUrl     String?
+  imageStatus  String       @default("pending")
+  imageError   String?
+  imageVersion Int          @default(0)
+  shareToken   String       @unique
+  creatorId    String
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  deletedAt    DateTime?
+  creator      User         @relation(fields: [creatorId], references: [id], onDelete: Restrict)
+  sessions     KytSession[]
+  imageJobs    ImageJob[]
+
+  @@index([creatorId, createdAt])
+}
+
+model ImageJob {
+  id           String   @id @default(cuid())
+  taskId       String
+  status       String   @default("queued")
+  attempts     Int      @default(0)
+  runAt        DateTime @default(now())
+  prompt       String
+  imageKey     String
+  imageVersion Int
+  error        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([status, runAt])
+  @@index([taskId])
+}
+
+model KytSession {
+  id               String                   @id @default(cuid())
+  title            String
+  taskId           String
+  teamId           String
+  currentRound     Int                      @default(0)
+  status           String                   @default("active")
+  shareToken       String                   @unique
+  completedAt      DateTime?
+  imageConfirmedAt DateTime?
+  startedAt        DateTime?
+  review           Json?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  task             Task                     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  team             Team                     @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  participants     Participant[]
+  hazards          Hazard[]
+  votes            Vote[]
+  measures         Measure[]
+  goals            ActionGoal[]
+  suggestions      AiSuggestion[]
+  notes            SessionNote[]
+  annotations      Annotation[]
+  hazardPoints     HazardPoint[]
+  healthChecks     ParticipantHealthCheck[]
+
+  @@index([teamId, createdAt])
+  @@index([taskId])
+}
+
+model Participant {
+  id        String     @id @default(cuid())
+  sessionId String
+  userId    String
+  role      String     @default("member")
+  createdAt DateTime   @default(now())
+  session   KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, userId])
+  @@index([userId])
+}
+
+model ParticipantHealthCheck {
+  id           String     @id @default(cuid())
+  sessionId    String
+  userId       String
+  fitForWork   Boolean
+  ready        Boolean
+  note         String     @default("")
+  recordedById String
+  checkedAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  session      KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user         User       @relation("HealthCheckUser", fields: [userId], references: [id], onDelete: Cascade)
+  recordedBy   User       @relation("HealthCheckRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, userId])
+  @@index([sessionId])
+}
+
+model Annotation {
+  id        String     @id @default(cuid())
+  sessionId String
+  round     Int        @default(1)
+  xRatio    Float
+  yRatio    Float
+  label     String     @default("")
+  authorId  String
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  session   KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  hazards   Hazard[]
+
+  @@unique([id, sessionId])
+  @@index([sessionId, round, createdAt])
+}
+
+model Hazard {
+  id              String       @id @default(cuid())
+  sessionId       String
+  body            String
+  annotationId    String?
+  hazardFactor    String       @default("")
+  accidentType    String       @default("")
+  unsafeCondition String       @default("")
+  unsafeAction    String       @default("")
+  incidentType    String       @default("")
+  authorId        String
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  session         KytSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  author          User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  annotation      Annotation?  @relation(fields: [annotationId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  hazardPoint     HazardPoint?
+  votes           Vote[]
+  measures        Measure[]
+
+  @@unique([id, sessionId])
+  @@index([sessionId, createdAt])
+  @@index([annotationId])
+}
+
+model HazardPoint {
+  id          String     @id @default(cuid())
+  sessionId   String
+  hazardId    String     @unique
+  severity    Int?
+  likelihood  Int?
+  createdById String
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  session     KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  hazard      Hazard     @relation(fields: [hazardId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  createdBy   User       @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([hazardId, sessionId])
+  @@index([sessionId])
+}
+
+model Vote {
+  id        String     @id @default(cuid())
+  sessionId String
+  hazardId  String
+  voterId   String
+  createdAt DateTime   @default(now())
+  session   KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  hazard    Hazard     @relation(fields: [hazardId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  voter     User       @relation(fields: [voterId], references: [id], onDelete: Cascade)
+
+  @@unique([hazardId, voterId])
+  @@index([sessionId, voterId])
+}
+
+model Measure {
+  id        String       @id @default(cuid())
+  sessionId String
+  hazardId  String
+  title     String
+  detail    String       @default("")
+  category  String       @default("other")
+  owner     String?
+  dueDate   DateTime?
+  adopted   Boolean      @default(false)
+  authorId  String
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  session   KytSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  hazard    Hazard       @relation(fields: [hazardId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  author    User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  goals     ActionGoal[]
+
+  @@unique([id, sessionId])
+  @@index([sessionId, hazardId])
+}
+
+model ActionGoal {
+  id        String     @id @default(cuid())
+  sessionId String
+  body      String
+  callout   String     @default("")
+  owner     String?
+  dueDate   DateTime?
+  measureId String?
+  authorId  String
+  position  Int
+  primary   Boolean    @default(false)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  session   KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  measure   Measure?   @relation(fields: [measureId, sessionId], references: [id, sessionId], onDelete: Restrict)
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, position])
+  @@index([sessionId])
+}
+
+model AiSuggestion {
+  id             String     @id @default(cuid())
+  sessionId      String
+  round          Int
+  suggestionType String
+  inputSnapshot  Json
+  result         Json
+  status         String     @default("pending")
+  provider       String     @default("openai")
+  modelId        String
+  promptVersion  String
+  schemaVersion  String
+  latencyMs      Int?
+  inputTokens    Int?
+  outputTokens   Int?
+  triggeredById  String
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  session        KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  triggeredBy    User       @relation(fields: [triggeredById], references: [id], onDelete: Restrict)
+  job            AiJob?
+
+  @@index([sessionId, round, createdAt])
+}
+
+model AiJob {
+  id           String       @id @default(cuid())
+  suggestionId String       @unique
+  lockKey      String
+  status       String       @default("queued")
+  attempts     Int          @default(0)
+  runAt        DateTime     @default(now())
+  error        String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  suggestion   AiSuggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+
+  @@index([status, runAt])
+  @@index([lockKey, status])
+}
+
+model SessionNote {
+  id        String     @id @default(cuid())
+  sessionId String
+  body      String
+  authorId  String
+  createdAt DateTime   @default(now())
+  session   KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  author    User       @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, createdAt])
+}
+
+model Scenario {
+  id           String   @id
+  industry     String
+  title        String
+  situation    String
+  background   String
+  location     String
+  people       String
+  tools        String
+  notes        String
+  imageUrl     String?
+  imagePrompt  String
+  modelAnswers Json
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}

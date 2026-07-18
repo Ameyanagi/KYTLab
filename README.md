@@ -1,0 +1,81 @@
+# KYTLab
+
+KYTLab is a collaborative English application for standard four-round Hazard Prediction Training (KYT; from Japanese *Kiken Yochi Training*). Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable hazards to adopted controls and a verifiable action goal.
+
+The current build includes:
+
+- the Field Guide product design across public, dashboard, preparation, library, session, reference, and report URLs;
+- a guided, keyboard-accessible four-step tutorial for preparing new training scenarios;
+- ElysiaJS API and Better Auth email/password authentication;
+- PostgreSQL persistence through Prisma and Redis-backed realtime presence/pub-sub;
+- team membership, invitation links, participant/facilitator permissions, and read-only records;
+- all four rounds, three-vote limits, one-or-two key-hazard validation, the 3×3 risk matrix, controls, goals, primary goal selection, shared notes, and the closing team call;
+- direct OpenAI Responses API Structured Outputs with `gpt-5.6-luna` and realistic Image API generation with `gpt-image-2`;
+- durable database-backed image jobs with retry/reconciliation, local file storage, and private file access;
+- a browser-print report, English method guide, four worked scenarios, responsive layouts, dark mode, and an offline PWA shell.
+
+## Run locally
+
+Requirements: Bun 1.3+, Docker, and an OpenAI API key for AI/image endpoints.
+
+```bash
+bun install
+cp .env.example .env # skip when the supplied .env is already configured
+bun run docker:up
+bun run db:deploy
+bun run db:seed
+bun run dev
+```
+
+Open `http://127.0.0.1:3000`. Web runs on port 3000 and the Elysia API on 3001. Docker exposes PostgreSQL on 55432, Redis on 56379, MinIO on 59000, and the MinIO console on 59001. The Bun development server uses local storage unless S3 settings are enabled in `.env`.
+
+## Verification
+
+```bash
+bun run format:check
+bun run lint
+bun run typecheck
+bun run build
+bun test
+bun run e2e
+```
+
+Useful data commands:
+
+```bash
+bun run db:generate
+bun run db:migrate
+bun run db:deploy
+bun run db:seed
+bun run db:seed:images # optional; invokes the configured image provider
+bun run check:ready
+```
+
+## Architecture
+
+```text
+apps/web          React 19 + Vite Field Guide interface and PWA shell
+apps/api          ElysiaJS, Better Auth, OpenAI, realtime, storage, image jobs
+packages/shared   workflow types, validation gates, terminology, risk matrix
+prisma            PostgreSQL schema, migrations, and four English scenarios
+
+Browser ── /api + /api/ws ──> Elysia ──> PostgreSQL
+                                  ├─────> Redis pub/sub + presence
+                                  ├─────> local/S3-compatible storage boundary
+                                  └─────> OpenAI Responses + Image APIs
+```
+
+Development uses Vite’s same-origin proxy. Production should route `/api/*` to Elysia and all other paths to the web service under one public origin so Better Auth cookies remain same-site.
+
+Container builds, dependency topology, separate migration jobs, storage choices, probes, backup guidance, and release sequencing are documented in [the deployment guide](docs/DEPLOYMENT.md).
+
+## OpenAI behavior
+
+- `OPENAI_TEXT_MODEL=gpt-5.6-luna` uses `responses.parse` with schemas generated from Zod.
+- `OPENAI_IMAGE_MODEL=gpt-image-2` uses the direct Image API at a configurable supported landscape size.
+- `store` is false unless `OPENAI_STORE_RESPONSES=true` is explicitly selected after privacy review.
+- AI requests are rate limited; whole-round jobs use token-safe distributed locks.
+- Suggestions are advisory and never silently applied. Per-item suggestions first populate an editable draft.
+- Provider failures are logged internally and browsers receive a generic error with a correlation ID.
+
+KYTLab supports facilitated safety training. It does not replace a task-specific risk assessment, safe work procedure, competent supervision, or applicable legal and organizational requirements. The team must verify all AI-generated content before use.

@@ -1,0 +1,13 @@
+{
+  "name": "KYTLab · Hazard Prediction Training",
+  "short_name": "KYTLab",
+  "description": "Collaborative standard four-round Hazard Prediction Training.",
+  "lang": "en",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f0e9",
+  "theme_color": "#175f4c",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "name": "kytlab",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "docker:up": "docker compose up -d postgres redis minio minio-init",
+    "docker:up:app": "docker compose --profile app up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose --profile app logs -f api web",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "bun --env-file=.env prisma/seed.ts",
+    "db:seed:images": "bun --env-file=.env prisma/seed-images.ts",
+    "dev": "bun run --parallel dev:api dev:web",
+    "dev:api": "bun --cwd apps/api dev",
+    "dev:web": "bun --cwd apps/web dev",
+    "build": "bun run build:api && bun run build:web",
+    "build:api": "bun --cwd apps/api build",
+    "build:web": "bun --cwd apps/web build",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome lint .",
+    "test": "bun test packages apps",
+    "e2e": "playwright test",
+    "typecheck": "bun run --filter '*' typecheck",
+    "check:ready": "bun --env-file=.env scripts/check-readiness.ts"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.12.1",
+    "@biomejs/biome": "^2.5.4",
+    "@playwright/test": "^1.61.1",
+    "prisma": "6.19.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1090.0",
+    "@better-auth/prisma-adapter": "^1.6.23",
+    "@prisma/client": "6.19.0",
+    "@tanstack/react-query": "^5.101.2",
+    "better-auth": "^1.6.23",
+    "ioredis": "^5.11.1"
+  }
+}

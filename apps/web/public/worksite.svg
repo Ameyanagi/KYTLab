@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">Forklift carrying a large load through a warehouse aisle</title>
+  <desc id="desc">A forklift with raised forks and a load blocking the driver's forward view approaches a pedestrian near an unmarked crossing. Tall shelving creates a blind corner.</desc>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#e9e5d9"/><stop offset="1" stop-color="#d6d1c4"/></linearGradient>
+    <linearGradient id="floor" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#d8d2c4"/><stop offset="1" stop-color="#b8b1a5"/></linearGradient>
+    <filter id="shadow"><feDropShadow dx="0" dy="8" stdDeviation="8" flood-opacity=".18"/></filter>
+  </defs>
+  <rect width="1200" height="760" fill="url(#wall)"/>
+  <path d="M0 258h1200v502H0z" fill="url(#floor)"/>
+  <path d="M0 258h1200M120 258 0 760M340 258 240 760M560 258 510 760M780 258 800 760M1000 258 1090 760" stroke="#aaa397" stroke-width="2" opacity=".55"/>
+  <path d="M0 436h1200M0 610h1200" stroke="#aaa397" stroke-width="2" opacity=".4"/>
+  <g filter="url(#shadow)">
+    <path d="M34 100h260v470H34z" fill="#5a625f"/><path d="M50 120h228v126H50zM50 266h228v126H50zM50 412h228v126H50z" fill="#c16e3e"/>
+    <g fill="#d7b77f"><rect x="62" y="136" width="86" height="94" rx="3"/><rect x="158" y="145" width="106" height="85" rx="3"/><rect x="60" y="282" width="115" height="94" rx="3"/><rect x="185" y="291" width="78" height="85" rx="3"/><rect x="60" y="428" width="91" height="94" rx="3"/><rect x="161" y="438" width="104" height="84" rx="3"/></g>
+  </g>
+  <g filter="url(#shadow)">
+    <path d="M932 92h244v414H932z" fill="#59615f"/><path d="M948 112h212v110H948zM948 242h212v110H948zM948 372h212v110H948z" fill="#c16e3e"/>
+    <g fill="#d8b980"><rect x="960" y="126" width="78" height="81" rx="3"/><rect x="1048" y="130" width="98" height="77" rx="3"/><rect x="960" y="257" width="108" height="80" rx="3"/><rect x="1078" y="258" width="68" height="79" rx="3"/><rect x="960" y="387" width="78" height="80" rx="3"/><rect x="1048" y="387" width="98" height="80" rx="3"/></g>
+  </g>
+  <g transform="translate(378 286)" filter="url(#shadow)">
+    <circle cx="120" cy="314" r="54" fill="#27312f"/><circle cx="120" cy="314" r="26" fill="#858c87"/><circle cx="354" cy="314" r="48" fill="#27312f"/><circle cx="354" cy="314" r="22" fill="#858c87"/>
+    <path d="M72 170h246l72 132H56z" fill="#d9a31e"/><path d="M262 50h65l36 132h-101z" fill="#263634"/><path d="M270 64h43l27 100h-70z" fill="#b9d5d2"/>
+    <path d="M54 66h24v208H54zM38 60h174v22H38z" fill="#303c39"/><path d="M15 273h255v18H15zM13 291h178v17H13z" fill="#394440"/>
+    <path d="M-17 52h245v183H-17z" fill="#bc7e43"/><path d="M-4 66h219v155H-4z" fill="#d8b47c"/><path d="M104 66v155M-4 142h219" stroke="#b88e59" stroke-width="7"/>
+    <circle cx="308" cy="123" r="23" fill="#c78f6f"/><path d="M285 108q22-32 47 1v13h-47z" fill="#263633"/><path d="M291 143h45v54h-45z" fill="#175f4c"/>
+  </g>
+  <g transform="translate(846 385)" filter="url(#shadow)">
+    <circle cx="0" cy="0" r="30" fill="#9b654a"/><path d="M-26-8q25-36 53 0v16h-53z" fill="#e7b328"/><path d="M-32 38q32-24 64 0l18 123h-100z" fill="#376a83"/><path d="m-18 160-12 104M26 160l18 104" stroke="#263533" stroke-width="20" stroke-linecap="round"/><path d="m-31 61-53 68M31 61l50 48" stroke="#9b654a" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <g opacity=".78"><path d="M735 410v280" stroke="#f3d44b" stroke-width="12" stroke-dasharray="40 24"/><path d="M1065 550 735 410 418 610" fill="none" stroke="#f3d44b" stroke-width="8" stroke-dasharray="34 24"/></g>
+  <g fill="#9c4c39" opacity=".9"><path d="m745 430 26 43h-52z"/><path d="m845 488 26 43h-52z"/></g>
+</svg>
