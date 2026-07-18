@@ -963,7 +963,7 @@ function ScenarioForm({
           <option value="photorealistic">Photorealistic</option>
           <option value="training_render">3D training render</option>
         </select>
-        <small>Illustration keeps hazards legible without looking like a staged accident.</small>
+        <small>Comic-style simplification keeps attention on the work and hazards.</small>
       </div>
       <section className="reference-image-field wide">
         <div>

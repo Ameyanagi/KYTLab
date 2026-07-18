@@ -252,7 +252,7 @@ describe("worksite image prompt", () => {
   });
 
   test.each([
-    ["illustration", "detailed, realistic editorial illustration"],
+    ["illustration", "clean, hand-drawn safety-training illustration"],
     ["photorealistic", "photorealistic documentary-style workplace scene"],
     ["training_render", "polished 3D safety-training render"],
   ] as const)("makes the selected %s style explicit", (visualStyle, expectedTreatment) => {
@@ -261,6 +261,14 @@ describe("worksite image prompt", () => {
     expect(prompt).toContain(expectedTreatment);
     expect(prompt.endsWith(NO_TEXT_DIRECTIVE)).toBe(true);
     expect(prompt).toContain("Avoid blood, visible injury, graphic content, or horror.");
+  });
+
+  test("keeps the default safety illustration intentionally non-photorealistic", () => {
+    const prompt = buildImagePrompt(scenario);
+    expect(prompt).toContain("comic or animation style");
+    expect(prompt).toContain("Intentionally non-photorealistic");
+    expect(prompt).toContain("small rendering imperfections do not distract");
+    expect(prompt).not.toContain("realistic editorial illustration");
   });
 
   test("renders optional blank fields explicitly without undefined text", () => {

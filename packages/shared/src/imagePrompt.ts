@@ -15,13 +15,17 @@ export const NO_TEXT_DIRECTIVE =
 
 const value = (input?: string) => input?.trim() || "Not specified";
 
-const styleInstructions: Record<VisualStyle, string> = {
-  illustration:
-    "A detailed, realistic editorial illustration with natural proportions, materials, lighting, and spatial depth.",
-  photorealistic:
+const styleInstructions: Record<VisualStyle, string[]> = {
+  illustration: [
+    "A clean, hand-drawn safety-training illustration in a restrained comic or animation style, with simplified forms, clear silhouettes, expressive but credible poses, and flat-to-soft shading.",
+    "Intentionally non-photorealistic: simplify surface detail and texture so small rendering imperfections do not distract from the work activity, unsafe conditions, and spatial relationships.",
+  ],
+  photorealistic: [
     "A photorealistic documentary-style workplace scene with natural lighting, credible materials, and lifelike people.",
-  training_render:
+  ],
+  training_render: [
     "A polished 3D safety-training render with realistic proportions, clear depth, and highly legible equipment and body posture.",
+  ],
 };
 
 export function buildImagePrompt(scenario: ImagePromptScenario) {
@@ -47,7 +51,7 @@ Additional context: ${value(scenario.notes)}
 
 Visual style:
 - Selected visual style: ${visualStyle}.
-- ${styleInstructions[visualStyle]}
+${styleInstructions[visualStyle].map((instruction) => `- ${instruction}`).join("\n")}
 - Professional workplace-safety training image; never glamorize unsafe behavior.
 - Legible people, equipment, worksite structure, and potential hazard locations.
 - Landscape 3:2 composition with a slightly elevated viewpoint.
