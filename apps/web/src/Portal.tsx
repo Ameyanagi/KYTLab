@@ -1,10 +1,19 @@
 import {
+  buildPracticalActionText,
+  buildScenarioAltText,
   controlLabels,
   type DashboardData,
   enContent,
+  getDeterministicFeedback,
+  getEnContent,
+  getWorkflowSequence,
+  getWorkflowStepLabel,
+  type Round,
   riskBand,
   roundMeta,
+  type SessionMode,
   type SessionState,
+  type SessionSummary,
   type TeamSummary,
 } from "@kytlab/shared";
 import {
@@ -54,6 +63,9 @@ type Task = {
     id: string;
     title: string;
     status: string;
+    currentRound?: number;
+    mode?: SessionMode;
+    workflowVersion?: number;
     team: { name: string };
   }>;
 };
@@ -131,6 +143,44 @@ const request = async <T,>(path: string, options?: RequestInit): Promise<T> => {
     });
   return data as T;
 };
+
+const clampRound = (value: number): Round =>
+  (value >= 0 && value <= 4 ? Math.trunc(value) : 0) as Round;
+
+const legacyReportControlLabels: typeof controlLabels = {
+  equipment: "Engineering / equipment",
+  procedure: "Work procedure",
+  signage: "Signs and markings",
+  training: "Training and competency",
+  ppe: "Personal protective equipment",
+  call: "Verification and verbal callout",
+  isolation: "Isolation / restricted access",
+  other: "Other",
+};
+
+const aiSuggestionLabels: Record<string, string> = {
+  round_review: "Step review",
+  hazard_review: "Danger wording advice",
+  measure_rewrite: "Practical action rewrite",
+  goal_rewrite: "Team commitment rewrite",
+  callout_candidates: "CHECK! call suggestions",
+  session_review: "Completed session review",
+};
+
+const sessionStageLabel = (
+  session: Pick<SessionSummary, "currentRound" | "mode" | "workflowVersion" | "status">,
+) => {
+  if (session.status === "completed") return "Completed";
+  if (session.status === "archived") return "Archived";
+  return getWorkflowStepLabel(
+    clampRound(session.currentRound),
+    session.mode ?? "standard",
+    session.workflowVersion ?? 1,
+  );
+};
+
+const firstOwnedOrAvailableTeamId = (teams: TeamSummary[]) =>
+  teams.find((team) => team.role === "owner")?.id ?? teams[0]?.id ?? "";
 
 const go = (path: string) => {
   history.pushState({}, "", path);
@@ -278,7 +328,7 @@ const tutorialSteps = [
     eyebrow: "Step 3 of 3",
     title: "Choose an image starting point",
     body: "Choose a style, then generate from text or add an existing image.",
-    example: "Review the result before Round 1.",
+    example: "Review the result before the first step.",
     focusId: "scenario-title",
   },
 ] as const;
@@ -364,6 +414,7 @@ function ScenarioTutorial({
 }
 
 function PublicLanding() {
+  const standardContent = getEnContent("standard", 2);
   return (
     <div className="portal-page">
       <PortalHeader />
@@ -371,7 +422,7 @@ function PublicLanding() {
         <section className="landing-hero">
           <div>
             <span className="section-kicker">
-              <ShieldCheck /> Standard four-round KYT
+              <ShieldCheck /> Standard and Daily guided KYT
             </span>
             <h1>
               See the work.
@@ -381,9 +432,8 @@ function PublicLanding() {
               Act together.
             </h1>
             <p>
-              Collaborative Hazard Prediction Training (KYT; from Japanese{" "}
-              <i>Kiken Yochi Training</i>) for teams who want practical, observable controls before
-              work begins.
+              Collaborative Hazard Prediction Training (KYT) for teams who want practical,
+              observable actions before work begins.
             </p>
             <div className="hero-actions">
               <button className="button primary large" onClick={() => go("/login?mode=signup")}>
@@ -401,18 +451,21 @@ function PublicLanding() {
             />
             <div>
               <span>FIELD GUIDE · LIVE SESSION</span>
-              <b>What hazards are hidden here?</b>
-              <p>Mark the scene, describe the exposure, and decide what your team will do.</p>
+              <b>What dangers are hidden here?</b>
+              <p>
+                Mark the scene, build a cause-and-outcome sentence, and decide what your team will
+                do.
+              </p>
             </div>
           </div>
         </section>
         <section className="method-strip">
-          {([1, 2, 3, 4] as const).map((round) => (
+          {([0, 1, 2, 3, 4] as const).map((round, index) => (
             <article key={round}>
-              <span>{round}</span>
-              <small>{roundMeta[round].eyebrow}</small>
-              <h2>{roundMeta[round].title}</h2>
-              <p>{roundMeta[round].question}</p>
+              <span>{index + 1}</span>
+              <small>{standardContent.rounds[round].eyebrow}</small>
+              <h2>{standardContent.rounds[round].title}</h2>
+              <p>{standardContent.rounds[round].question}</p>
             </article>
           ))}
         </section>
@@ -489,14 +542,14 @@ function LoginPage({
           </span>
           <h1>Bring the team into the conversation.</h1>
           <p>
-            Prepare realistic work scenarios, guide the four rounds, and keep a clear training
-            record.
+            Prepare realistic work scenarios, guide each Standard or Daily practice step, and keep a
+            clear training record.
           </p>
           <ol>
-            <li>Identify observable hazards</li>
-            <li>Agree on the key risks</li>
-            <li>Adopt practical controls</li>
-            <li>Close with a verifiable team goal</li>
+            <li>Identify observable dangers</li>
+            <li>Choose one focus danger</li>
+            <li>Adopt one practical action</li>
+            <li>Close with one team commitment and a three-repeat CHECK! call</li>
           </ol>
         </section>
         <section className="auth-card">
@@ -580,8 +633,17 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const load = useCallback(
     () =>
       request<DashboardData>("/api/dashboard")
-        .then(setData)
-        .catch((reason) => setError(reason.message)),
+        .then((dashboard) => {
+          setData(dashboard);
+          const ownedTeams = dashboard.teams.filter((team) => team.role === "owner");
+          setMemberTeamId((value) =>
+            ownedTeams.some((team) => team.id === value) ? value : (ownedTeams[0]?.id ?? ""),
+          );
+          setError("");
+        })
+        .catch((reason) =>
+          setError(reason instanceof Error ? reason.message : "Could not load the dashboard"),
+        ),
     [],
   );
   useEffect(() => {
@@ -593,12 +655,16 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const createTeam = async (event: FormEvent) => {
     event.preventDefault();
     if (!teamName.trim()) return;
-    await request("/api/teams", {
-      method: "POST",
-      body: JSON.stringify({ name: teamName }),
-    });
-    setTeamName("");
-    load();
+    try {
+      await request("/api/teams", {
+        method: "POST",
+        body: JSON.stringify({ name: teamName }),
+      });
+      setTeamName("");
+      await load();
+    } catch {
+      setError("Could not create the team. Check your connection, then try again.");
+    }
   };
   const addMember = async (event: FormEvent) => {
     event.preventDefault();
@@ -669,9 +735,12 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                         <span>
                           <b>{session.title}</b>
                           <small>
-                            {session.teamName} · Round {session.currentRound} ·{" "}
+                            {session.teamName} · {sessionStageLabel(session)} ·{" "}
                             {session.participantCount} participants
                           </small>
+                          <span className="mode-badge session-mode">
+                            {enContent.modes[session.mode ?? "standard"].title}
+                          </span>
                         </span>
                         <strong>Open →</strong>
                       </button>
@@ -730,15 +799,28 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                 </div>
               </header>
               <div className="team-chips">
-                {data.teams.map((team) => (
-                  <span key={team.id}>
-                    <Users />
-                    <b>{team.name}</b>
-                    <small>
-                      {team.memberCount} members · {team.role}
-                    </small>
-                  </span>
-                ))}
+                {data.teams.length ? (
+                  data.teams.map((team) => (
+                    <span key={team.id}>
+                      <Users />
+                      <b>{team.name}</b>
+                      <small>
+                        {team.memberCount} members · {team.role}
+                      </small>
+                    </span>
+                  ))
+                ) : (
+                  <div className="team-start-fallback" role="status">
+                    <AlertTriangle />
+                    <span>
+                      <b>Your starter team is not available yet.</b>
+                      <small>Check again. If setup did not finish, create a team below.</small>
+                    </span>
+                    <button className="button secondary" onClick={load}>
+                      <RefreshCw /> Check again
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="team-forms">
                 <form onSubmit={createTeam}>
@@ -1128,7 +1210,7 @@ function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void })
           <ShieldCheck />
           <p>
             <b>Discussion material, not definitive evidence.</b> Review the illustration with the
-            team before Round 1.
+            team before the first step.
           </p>
         </div>
       </main>
@@ -1144,30 +1226,32 @@ function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void })
 
 function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: () => void }) {
   const [task, setTask] = useState<Task | null>(null);
+  const [taskUnavailable, setTaskUnavailable] = useState(false);
   const [teams, setTeams] = useState<TeamSummary[]>([]);
-  const [error, setError] = useState("");
+  const [teamsLoaded, setTeamsLoaded] = useState(false);
+  const [taskError, setTaskError] = useState("");
+  const [teamsError, setTeamsError] = useState("");
+  const [sessionError, setSessionError] = useState("");
   const [editing, setEditing] = useState(false);
   const [teamId, setTeamId] = useState("");
+  const [mode, setMode] = useState<SessionMode>("standard");
   const [shareCopied, setShareCopied] = useState(false);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
   const [imageRetry, setImageRetry] = useState(0);
   const sharedToken = new URLSearchParams(location.search).get("t");
   const currentImageUrl = task?.imageUrl;
   const currentImageVersion = task?.imageVersion;
-  const load = useCallback(async () => {
+  const loadTask = useCallback(async () => {
     try {
-      const [current, dashboard] = await Promise.all([
-        request<Task>(
-          sharedToken
-            ? `/api/tasks/${id}/shared?token=${encodeURIComponent(sharedToken)}`
-            : `/api/tasks/${id}`,
-        ),
-        request<DashboardData>("/api/dashboard"),
-      ]);
+      const current = await request<Task>(
+        sharedToken
+          ? `/api/tasks/${id}/shared?token=${encodeURIComponent(sharedToken)}`
+          : `/api/tasks/${id}`,
+      );
+      if (location.pathname !== `/tasks/${id}`) return;
       setTask(current);
-      setTeams(dashboard.teams);
-      setTeamId((value) => value || dashboard.teams[0]?.id || "");
-      setError("");
+      setTaskUnavailable(false);
+      setTaskError("");
     } catch (reason) {
       if (location.pathname !== `/tasks/${id}`) return;
       const status =
@@ -1182,12 +1266,37 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
         replace("/");
         return;
       }
-      setError(reason instanceof Error ? reason.message : "Could not load the scenario");
+      if (status === 404) {
+        setTask(null);
+        setTaskUnavailable(true);
+        setTaskError("");
+        return;
+      }
+      setTaskError(reason instanceof Error ? reason.message : "Could not load the scenario");
     }
   }, [id, sharedToken]);
+  const loadTeams = useCallback(async () => {
+    setTeamsLoaded(false);
+    try {
+      const dashboard = await request<DashboardData>("/api/dashboard");
+      if (location.pathname !== `/tasks/${id}`) return;
+      setTeams(dashboard.teams);
+      setTeamId((value) =>
+        dashboard.teams.some((team) => team.id === value)
+          ? value
+          : firstOwnedOrAvailableTeamId(dashboard.teams),
+      );
+      setTeamsError("");
+      setTeamsLoaded(true);
+    } catch {
+      if (location.pathname !== `/tasks/${id}`) return;
+      setTeamsError("Could not load your teams. Check your connection, then try again.");
+    }
+  }, [id]);
   useEffect(() => {
-    load();
-  }, [load]);
+    loadTask();
+    loadTeams();
+  }, [loadTask, loadTeams]);
   useEffect(() => {
     if (currentImageUrl === undefined && currentImageVersion === undefined) return;
     setImageLoadFailed(false);
@@ -1195,22 +1304,24 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
   }, [currentImageUrl, currentImageVersion]);
   useEffect(() => {
     if (!task || !["pending", "generating"].includes(task.imageStatus)) return;
-    const timer = setInterval(load, 2000);
+    const timer = setInterval(loadTask, 2000);
     return () => clearInterval(timer);
-  }, [task, load]);
+  }, [task, loadTask]);
   const createSession = async () => {
+    setSessionError("");
     try {
       const state = await request<SessionState>("/api/sessions", {
         method: "POST",
-        body: JSON.stringify({ taskId: id, teamId }),
+        body: JSON.stringify({ taskId: id, teamId, mode }),
       });
       go(`/sessions/${state.id}`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not start the session");
+      const message = reason instanceof Error ? reason.message : "Could not start the session.";
+      setSessionError(`${message} Check the selected team, then try again.`);
     }
   };
-  if (!task && !error) return <Busy label="Loading scenario…" />;
-  if (!task && error)
+  if (!task && !taskUnavailable && !taskError) return <Busy label="Loading scenario…" />;
+  if (!task && taskUnavailable)
     return (
       <div className="portal-page">
         <PortalHeader user={user} onSignOut={onSignOut} />
@@ -1229,11 +1340,20 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
               <button className="button secondary" onClick={() => go("/scenarios")}>
                 Browse scenario library
               </button>
-              <button className="button ghost" onClick={load}>
+              <button className="button ghost" onClick={loadTask}>
                 Try this link again
               </button>
             </div>
           </div>
+        </main>
+      </div>
+    );
+  if (!task && taskError)
+    return (
+      <div className="portal-page">
+        <PortalHeader user={user} onSignOut={onSignOut} />
+        <main className="form-page">
+          <ErrorPanel message={taskError} retry={loadTask} />
         </main>
       </div>
     );
@@ -1244,6 +1364,30 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
         <button className="back-link" onClick={() => go("/")}>
           <ArrowLeft /> Dashboard
         </button>
+        {taskError && (
+          <p className="form-error" role="alert">
+            <AlertTriangle />
+            {taskError} Try loading the scenario again.
+            <button className="text-button" onClick={loadTask}>
+              Try again
+            </button>
+          </p>
+        )}
+        {teamsError && teams.length > 0 && !task?.shared && (
+          <p className="form-error" role="alert">
+            <AlertTriangle />
+            {teamsError}
+            <button className="text-button" onClick={loadTeams}>
+              Try again
+            </button>
+          </p>
+        )}
+        {sessionError && (
+          <p className="form-error" role="alert">
+            <AlertTriangle />
+            {sessionError}
+          </p>
+        )}
         {task &&
           (editing ? (
             <>
@@ -1263,7 +1407,7 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                   {task.imageUrl && !imageLoadFailed ? (
                     <img
                       src={`${task.imageUrl}${task.imageUrl.includes("?") ? "&" : "?"}v=${task.imageVersion ?? 0}&retry=${imageRetry}`}
-                      alt={`Text-free worksite illustration for ${task.title}`}
+                      alt={buildScenarioAltText(task)}
                       onError={() => setImageLoadFailed(true)}
                     />
                   ) : (
@@ -1333,7 +1477,7 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                             await request(`/api/tasks/${id}/generate-image`, {
                               method: "POST",
                             });
-                            load();
+                            loadTask();
                           }}
                         >
                           <RefreshCw /> Regenerate
@@ -1393,7 +1537,25 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                   <div>
                     <small>READY TO FACILITATE?</small>
                     <h2>Start a new training session</h2>
-                    <p>Review the scenario with the team before beginning Round 1.</p>
+                    <p>Review the scenario with the team before you begin.</p>
+                    <fieldset className="mode-choice">
+                      <legend>Session type</legend>
+                      {(["standard", "daily"] as const).map((value) => (
+                        <label key={value} className={mode === value ? "selected" : ""}>
+                          <input
+                            type="radio"
+                            name="session-mode"
+                            value={value}
+                            checked={mode === value}
+                            onChange={() => setMode(value)}
+                          />
+                          <span>
+                            <b>{enContent.modes[value].title}</b>
+                            <small>{enContent.modes[value].description}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </fieldset>
                   </div>
                   {teams.length ? (
                     <div>
@@ -1415,8 +1577,40 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                         <Users /> Start session
                       </button>
                     </div>
+                  ) : teamsLoaded ? (
+                    <div className="team-start-fallback" role="status">
+                      <AlertTriangle />
+                      <span>
+                        <b>No team is available yet.</b>
+                        <small>
+                          Check again for your starter team, or open the dashboard if setup did not
+                          finish.
+                        </small>
+                      </span>
+                      <button className="button secondary" onClick={loadTeams}>
+                        <RefreshCw /> Check again
+                      </button>
+                      <button className="button ghost" onClick={() => go("/")}>
+                        Open dashboard
+                      </button>
+                    </div>
                   ) : (
-                    <p className="form-error">Create a team on the dashboard first.</p>
+                    <div className="team-start-fallback" role="status">
+                      {teamsError ? <AlertTriangle /> : <Loader2 className="spin" />}
+                      <span>
+                        <b>{teamsError ? "Team selection is unavailable." : "Loading teams…"}</b>
+                        <small>
+                          {teamsError
+                            ? "Try again to load your teams before starting a session."
+                            : "Team selection will appear when loading finishes."}
+                        </small>
+                      </span>
+                      {teamsError && (
+                        <button className="button secondary" onClick={loadTeams}>
+                          <RefreshCw /> Try again
+                        </button>
+                      )}
+                    </div>
                   )}
                 </section>
               )}
@@ -1428,7 +1622,17 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                       <span>
                         <b>{session.title}</b>
                         <small>
-                          {session.team.name} · {session.status}
+                          {session.team.name} ·{" "}
+                          {enContent.modes[session.mode === "daily" ? "daily" : "standard"].title} ·{" "}
+                          {sessionStageLabel({
+                            currentRound: session.currentRound ?? 0,
+                            mode: session.mode === "daily" ? "daily" : "standard",
+                            workflowVersion: session.workflowVersion === 2 ? 2 : 1,
+                            status:
+                              session.status === "completed" || session.status === "archived"
+                                ? session.status
+                                : "active",
+                          })}
                         </small>
                       </span>
                       Open →
@@ -1446,34 +1650,69 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
 function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [items, setItems] = useState<LibraryScenario[]>([]);
   const [teams, setTeams] = useState<TeamSummary[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    Promise.all([
+  const [teamId, setTeamId] = useState("");
+  const [teamsLoaded, setTeamsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const load = useCallback(async () => {
+    setTeamsLoaded(false);
+    setLoadError("");
+    const [scenariosResult, dashboardResult] = await Promise.allSettled([
       request<LibraryScenario[]>("/api/scenarios"),
       request<DashboardData>("/api/dashboard"),
-    ])
-      .then(([scenarios, dashboard]) => {
-        setItems(scenarios);
-        setTeams(dashboard.teams);
-      })
-      .catch((reason) => setError(reason.message));
+    ]);
+    const messages: string[] = [];
+    if (scenariosResult.status === "fulfilled") {
+      setItems(scenariosResult.value);
+    } else {
+      messages.push("Could not load the scenario library. Check your connection, then try again.");
+    }
+    if (dashboardResult.status === "fulfilled") {
+      setTeams(dashboardResult.value.teams);
+      setTeamId((value) =>
+        dashboardResult.value.teams.some((team) => team.id === value)
+          ? value
+          : firstOwnedOrAvailableTeamId(dashboardResult.value.teams),
+      );
+      setTeamsLoaded(true);
+    } else {
+      messages.push("Could not load your teams. Check your connection, then try again.");
+    }
+    setLoadError(messages.join(" "));
   }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
   const copyScenario = async (id: string) => {
-    const task = await request<Task>(`/api/scenarios/${id}/use`, {
-      method: "POST",
-    });
-    go(`/tasks/${task.id}`);
+    setActionError("");
+    try {
+      const task = await request<Task>(`/api/scenarios/${id}/use`, {
+        method: "POST",
+      });
+      go(`/tasks/${task.id}`);
+    } catch {
+      setActionError("Could not copy the scenario. Check your connection, then try again.");
+    }
   };
   const openExample = async (id: string) => {
-    if (!teams[0]) {
-      setError("Create a team on the dashboard before opening a worked example.");
+    if (!teamId) {
+      setActionError(
+        "No team is available yet. Check again for your starter team, or open the dashboard if setup did not finish.",
+      );
       return;
     }
-    const state = await request<SessionState>(`/api/scenarios/${id}/example`, {
-      method: "POST",
-      body: JSON.stringify({ teamId: teams[0].id }),
-    });
-    go(`/sessions/${state.id}`);
+    setActionError("");
+    try {
+      const state = await request<SessionState>(`/api/scenarios/${id}/example`, {
+        method: "POST",
+        body: JSON.stringify({ teamId }),
+      });
+      go(`/sessions/${state.id}`);
+    } catch (reason) {
+      setActionError(
+        reason instanceof Error ? reason.message : "Could not open the worked example",
+      );
+    }
   };
   return (
     <div className="portal-page">
@@ -1487,16 +1726,57 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
         </span>
         <h1>Worked English scenarios</h1>
         <p>Copy a scenario into your workspace or open a completed model-answer session.</p>
-        {error && (
+        {teams.length ? (
+          <label className="library-team-picker">
+            <span>
+              <b>Team for worked examples</b>
+              <small>Completed examples will open for this team.</small>
+            </span>
+            <select value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : teamsLoaded ? (
+          <div className="team-start-fallback library-team-fallback" role="status">
+            <AlertTriangle />
+            <span>
+              <b>No team is available yet.</b>
+              <small>
+                Check again for your starter team, or open the dashboard if setup did not finish.
+              </small>
+            </span>
+            <button className="button secondary" onClick={load}>
+              <RefreshCw /> Check again
+            </button>
+            <button className="button ghost" onClick={() => go("/")}>
+              Open dashboard
+            </button>
+          </div>
+        ) : null}
+        {loadError && (
           <p className="form-error" role="alert">
-            {error}
+            <AlertTriangle />
+            {loadError}
+            <button className="text-button" onClick={load}>
+              Try again
+            </button>
+          </p>
+        )}
+        {actionError && (
+          <p className="form-error" role="alert">
+            <AlertTriangle />
+            {actionError}
           </p>
         )}
         <div className="library-grid">
           {items.map((item) => (
             <article key={item.id}>
               {item.imageUrl ? (
-                <img src={item.imageUrl} alt={`Worksite scene for ${item.title}`} />
+                <img src={item.imageUrl} alt={buildScenarioAltText(item)} />
               ) : (
                 <div className="image-placeholder">
                   <Image />
@@ -1510,7 +1790,11 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
                   <button className="button primary" onClick={() => copyScenario(item.id)}>
                     Use scenario
                   </button>
-                  <button className="button secondary" onClick={() => openExample(item.id)}>
+                  <button
+                    className="button secondary"
+                    disabled={!teamId}
+                    onClick={() => openExample(item.id)}
+                  >
                     View worked example
                   </button>
                 </div>
@@ -1525,29 +1809,30 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
 
 const guideRounds = [
   {
-    title: "Identify the hazards",
-    question: "What hazards are hidden in this work situation?",
-    rule: "Connect an unsafe condition and unsafe action to a named incident type.",
+    title: "Find the dangers",
+    question: "What dangers are hidden in this work situation?",
+    rule: "Describe each danger as a clear cause and what could happen. Keep the sentence observable and specific.",
     example:
-      "The load blocks the driver's view, and the forklift moves forward without a spotter, striking a pedestrian.",
+      "Because the load blocks the driver's view, the forklift could strike a pedestrian in the shared aisle.",
   },
   {
-    title: "Select the key hazards",
-    question: "Which hazards require the team's highest attention today?",
-    rule: "Each member has three votes. The facilitator confirms one or two hazards and rates severity and likelihood.",
-    example: "Key hazard: restricted forward visibility and pedestrian exposure — CHECK!",
+    title: "Choose one focus danger",
+    question: "Which danger requires the team's highest attention today?",
+    rule: "In Standard practice, the team votes and the facilitator confirms exactly one focus danger, then rates severity and likelihood. Daily practice uses its one saved danger directly and skips voting and rating.",
+    example: "Focus danger: restricted forward visibility and pedestrian exposure.",
   },
   {
-    title: "Develop countermeasures",
-    question: "What will we do to control each key hazard?",
-    rule: "State who will do what, when, and how. Consider elimination, isolation, and engineering first.",
-    example: "When visibility is blocked, travel in reverse or use a trained spotter.",
+    title: "Plan practical actions",
+    question: "What will we do about the focus danger?",
+    rule: "State who will do what, when, and how the team will confirm it. Standard practice adopts exactly one priority action.",
+    example:
+      "The forklift operator will travel in reverse before entering the aisle and confirm the route is clear.",
   },
   {
-    title: "Set the team action goal",
-    question: "This is what our team will do.",
-    rule: "Link an adopted priority control to a trigger, action, verification, and short callout.",
-    example: "Travel route clear — CHECK!",
+    title: "Make the team commitment",
+    question: "What will our team do, check, and say together?",
+    rule: "Save one commitment linked to the priority action, then point and repeat its short CHECK! call three times.",
+    example: "We will stop and confirm the shared aisle is clear. Route clear — CHECK!",
   },
 ];
 
@@ -1560,12 +1845,11 @@ function ReferencePage({ user, onSignOut }: { user?: User | null; onSignOut?: ()
           <ArrowLeft /> Back
         </button>
         <span className="section-kicker">
-          <BookOpen /> STANDARD FOUR-ROUND KYT
+          <BookOpen /> GUIDED STANDARD AND DAILY KYT
         </span>
         <h1>Facilitator field guide</h1>
         <p className="lead">
-          Hazard Prediction Training (KYT; from Japanese <i>Kiken Yochi Training</i>) turns a work
-          scene into an observable team commitment.
+          Hazard Prediction Training (KYT) turns a work scene into an observable team commitment.
         </p>
         <div className="reference-rounds">
           {guideRounds.map((round, index) => (
@@ -1619,7 +1903,21 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
   }, [id]);
   if (!session && !error) return <Busy label="Preparing the report…" />;
   if (!session) return <ErrorPanel message={error} />;
+  const version = session.workflowVersion ?? 1;
+  const mode = session.mode ?? "standard";
+  const v2 = version === 2;
+  const daily = v2 && mode === "daily";
+  const content = getEnContent(mode, version);
   const keyHazards = session.hazards.filter((hazard) => hazard.isKey);
+  const focusHazard = keyHazards[0] ?? null;
+  const feedback = v2 ? getDeterministicFeedback(session) : null;
+  const reportRounds = getWorkflowSequence(mode, version).filter((round) => round !== 0);
+  const reportMeasures = v2
+    ? focusHazard
+      ? session.measures.filter((measure) => measure.hazardId === focusHazard.id)
+      : []
+    : session.measures;
+  const primaryGoal = session.goals.find((goal) => goal.primary) ?? session.goals[0] ?? null;
   const authorName = (id: string) =>
     session.participants.find((participant) => participant.id === id)?.name ?? "Former participant";
   return (
@@ -1642,6 +1940,12 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
             {session.teamName} ·{" "}
             {new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(
               new Date(session.completedAt ?? session.updatedAt),
+            )}
+            {v2 && (
+              <>
+                {" "}
+                <span className="mode-badge">{content.modes[mode].title}</span>
+              </>
             )}
           </p>
         </header>
@@ -1670,10 +1974,7 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
               </div>
             </dl>
           </div>
-          <img
-            src={session.scenario.imageUrl}
-            alt={`Worksite illustration for ${session.scenario.title}`}
-          />
+          <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
         </section>
         <section>
           <h2>Participants</h2>
@@ -1685,30 +1986,39 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
             ))}
           </ul>
         </section>
-        {([1, 2, 3, 4] as const).map((round) => (
+        {reportRounds.map((round, index) => (
           <section key={round}>
             <h2>
-              <span>{round}</span>
-              {roundMeta[round].title}
+              <span>{index + 1}</span>
+              {v2 ? content.rounds[round].title : roundMeta[round].title}
             </h2>
-            {round === 1 && (
-              <ol className="report-list">
-                {session.hazards.map((hazard) => (
-                  <li key={hazard.id}>
-                    <b>{hazard.body}</b>
-                    <small>
-                      Added by {authorName(hazard.authorId)}
-                      {hazard.accidentType ? ` · ${hazard.accidentType}` : ""}
-                    </small>
-                  </li>
-                ))}
-              </ol>
-            )}
+            {round === 1 &&
+              (daily && focusHazard ? (
+                <div className="report-key">
+                  <small>Today's focus danger</small>
+                  <p>{focusHazard.body}</p>
+                  <span>Added by {authorName(focusHazard.authorId)}</span>
+                </div>
+              ) : (
+                <ol className="report-list">
+                  {session.hazards.map((hazard) => (
+                    <li key={hazard.id}>
+                      <b>{hazard.body}</b>
+                      <small>
+                        Added by {authorName(hazard.authorId)}
+                        {hazard.accidentType ? ` · ${hazard.accidentType}` : ""}
+                        {v2 && hazard.isKey ? " · Focus danger" : ""}
+                      </small>
+                    </li>
+                  ))}
+                </ol>
+              ))}
             {round === 2 &&
-              keyHazards.map((hazard) => {
+              (v2 ? (focusHazard ? [focusHazard] : []) : keyHazards).map((hazard) => {
                 const band = riskBand(hazard.severity, hazard.likelihood);
                 return (
                   <div className="report-key" key={hazard.id}>
+                    {v2 && <small>Focus danger</small>}
                     <p>{hazard.body}</p>
                     <b>
                       {band.level} · {band.label} ({hazard.severity ?? "—"} ×{" "}
@@ -1719,51 +2029,118 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
                 );
               })}
             {round === 3 &&
-              session.measures.map((measure) => (
+              reportMeasures.map((measure) => (
                 <div className="report-key" key={measure.id}>
                   <small>
-                    {controlLabels[measure.category]} · {measure.adopted ? "Adopted" : "Proposed"} ·{" "}
-                    {authorName(measure.authorId)}
+                    {(v2 ? controlLabels : legacyReportControlLabels)[measure.category]} ·{" "}
+                    {measure.adopted ? "Adopted" : "Proposed"} · {authorName(measure.authorId)}
                   </small>
-                  <p>{measure.title}</p>
-                  {measure.detail && <span>{measure.detail}</span>}
+                  <p>{v2 ? buildPracticalActionText(measure) || measure.title : measure.title}</p>
+                  {v2 ? (
+                    <dl className="report-action-parts">
+                      <div>
+                        <dt>Who</dt>
+                        <dd>{measure.owner || "Not stated"}</dd>
+                      </div>
+                      <div>
+                        <dt>What</dt>
+                        <dd>{measure.title}</dd>
+                      </div>
+                      <div>
+                        <dt>When</dt>
+                        <dd>{measure.timing || "Not stated"}</dd>
+                      </div>
+                      <div>
+                        <dt>How the team confirms it</dt>
+                        <dd>{measure.verification || "Not stated"}</dd>
+                      </div>
+                    </dl>
+                  ) : (
+                    measure.detail && <span>{measure.detail}</span>
+                  )}
                 </div>
               ))}
             {round === 4 &&
-              session.goals.map((goal) => (
+              (v2 ? (primaryGoal ? [primaryGoal] : []) : session.goals).map((goal) => (
                 <div className="report-goal" key={goal.id}>
+                  {v2 && <small>Team commitment</small>}
                   <b>{goal.body}</b>
                   <p>{goal.callout}</p>
                   <small>
                     Added by {authorName(goal.authorId)}
-                    {goal.primary ? " · Primary goal" : ""}
+                    {goal.primary && !v2 ? " · Primary goal" : ""}
                   </small>
                 </div>
               ))}
+            {round === 4 && v2 && (
+              <p className="report-team-call">
+                {session.teamCallCompletedAt
+                  ? `Three-repeat team call confirmed on ${new Intl.DateTimeFormat(undefined, {
+                      dateStyle: "long",
+                      timeStyle: "short",
+                    }).format(new Date(session.teamCallCompletedAt))}.`
+                  : "The three-repeat team call has not been confirmed yet."}
+              </p>
+            )}
           </section>
         ))}
+        {feedback && (
+          <section className="report-feedback">
+            <h2>{content.feedback.strengthsTitle}</h2>
+            {feedback.strengths.length ? (
+              <ul className="report-list">
+                {feedback.strengths.map((strength) => (
+                  <li key={strength}>{strength}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>No completed steps were recorded yet.</p>
+            )}
+            {feedback.nextDecision ? (
+              <p>
+                <b>{content.feedback.nextDecisionTitle}:</b> {feedback.nextDecision.message}
+                {feedback.nextDecision.example && (
+                  <>
+                    <br />
+                    <b>Example:</b> {feedback.nextDecision.example}
+                  </>
+                )}
+              </p>
+            ) : (
+              <p>{content.feedback.completionNote}</p>
+            )}
+          </section>
+        )}
         {session.review ? (
           <section>
-            <h2>Facilitator AI review</h2>
+            <h2>Facilitator AI review{v2 ? " (optional, advisory)" : ""}</h2>
             <p>{(session.review as { overall?: string }).overall}</p>
           </section>
         ) : null}
-        <section>
-          <h2>Risk matrix used</h2>
-          <p>
-            Severity and likelihood are scored from 1 to 3. Products 1–2 are Low (I), 3–4 Moderate
-            (II), 6 High (III), and 9 Critical (IV). Labels accompany every color.
-          </p>
-        </section>
+        {!daily && (
+          <section>
+            <h2>Risk matrix used</h2>
+            <p>
+              Severity and likelihood are scored from 1 to 3. Products 1–2 are Low (I), 3–4 Moderate
+              (II), 6 High (III), and 9 Critical (IV). Labels accompany every color.
+            </p>
+          </section>
+        )}
         {session.suggestions?.length ? (
           <section>
-            <h2>AI advice history</h2>
+            <h2>AI advice history{v2 ? " (optional, advisory)" : ""}</h2>
+            {v2 && (
+              <p>
+                AI advice never changes the team's work by itself. The team reviews every suggestion
+                and decides.
+              </p>
+            )}
             {session.suggestions.map((item) => (
               <p key={item.id}>
                 <b>
-                  Round {item.round} · {item.suggestionType}
+                  Step {item.round} · {aiSuggestionLabels[item.suggestionType] ?? "AI advice"}
                 </b>{" "}
-                — {item.status} · {item.modelId}
+                — {item.status}
               </p>
             ))}
           </section>
@@ -1775,7 +2152,11 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
             assessment, safe work procedure, competent supervision, or applicable requirements. The
             team must verify all AI-generated content before use.
           </p>
-          <small>KYTLab English four-round report · model advice remains advisory</small>
+          <small>
+            {v2
+              ? `KYTLab ${content.modes[mode].title} report · model advice remains advisory`
+              : "KYTLab English four-round report · model advice remains advisory"}
+          </small>
         </footer>
       </article>
     </div>
@@ -1785,9 +2166,13 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
 function SessionRoute({ id }: { id: string }) {
   const [joining, setJoining] = useState(Boolean(new URLSearchParams(location.search).get("t")));
   const [error, setError] = useState("");
+  const joiningInvitation = useRef("");
   useEffect(() => {
     const token = new URLSearchParams(location.search).get("t");
     if (!token) return;
+    const invitation = `${id}:${token}`;
+    if (joiningInvitation.current === invitation) return;
+    joiningInvitation.current = invitation;
     request(`/api/sessions/${id}/join`, {
       method: "POST",
       body: JSON.stringify({ token }),

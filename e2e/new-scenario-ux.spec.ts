@@ -235,7 +235,7 @@ test("shows a completed generated illustration on the scenario page", async ({ p
 
     await page.goto(`/tasks/${task.id}`);
     const illustration = page.getByRole("img", {
-      name: "Text-free worksite illustration for Completed illustration display",
+      name: "Worksite illustration for Completed illustration display. A worker prepares equipment in a shared work area.",
     });
     await expect(illustration).toBeVisible();
     await expect
@@ -294,7 +294,7 @@ test("shows the illustration to the owner of a duplicated shared scenario", asyn
 
     await recipient.goto(`/tasks/${duplicateId}`);
     const illustration = recipient.getByRole("img", {
-      name: "Text-free worksite illustration for Shared illustration source (copy)",
+      name: "Worksite illustration for Shared illustration source (copy). A worker prepares equipment in a shared work area.",
     });
     await expect(illustration).toBeVisible();
     await expect

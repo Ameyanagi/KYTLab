@@ -1,4 +1,5 @@
-import { expect, test, type BrowserContext, type APIRequestContext } from "@playwright/test";
+import { type APIRequestContext, type BrowserContext, expect, test } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 
 async function signUp(request: APIRequestContext, name: string) {
   const email = `${name.toLowerCase().replaceAll(" ", "-")}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -18,7 +19,21 @@ async function workedSession(request: APIRequestContext, teamName = "Integrity T
     data: { teamId: team.id },
   });
   expect(response.ok()).toBeTruthy();
-  return { session: await response.json(), team, source };
+  const session = (await response.json()) as {
+    id: string;
+    shareToken: string;
+    hazards: Array<{ id: string }>;
+  };
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: session.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+  return { session, team, source };
 }
 
 test("enforces vote limits and cross-session relations", async ({ page }) => {
@@ -28,6 +43,15 @@ test("enforces vote limits and cross-session relations", async ({ page }) => {
     data: { teamId: first.team.id },
   });
   const second = await secondResponse.json();
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: second.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
   await page.request.post(`/api/sessions/${first.session.id}/hazards`, {
     data: {
       body: "The aisle corner is blind, and the operator enters without stopping, resulting in a collision.",

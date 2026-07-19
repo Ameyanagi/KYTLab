@@ -1,6 +1,8 @@
 # KYTLab
 
-KYTLab is a collaborative English application for standard four-round Hazard Prediction Training (KYT; from Japanese *Kiken Yochi Training*). Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable hazards to adopted controls and a verifiable action goal.
+KYTLab is a collaborative English application for Hazard Prediction Training (KYT). Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable dangers to practical actions and a verifiable team commitment.
+
+New sessions use a guided workflow with two modes — **Standard training** and the short **Daily one-danger practice** — described in the [novice worker workflow guide](docs/NOVICE_WORKER_WORKFLOW.md). Sessions recorded before this release keep their original four-round rules and reports.
 
 The current build includes:
 
@@ -10,7 +12,8 @@ The current build includes:
 - ElysiaJS API and Better Auth email/password authentication;
 - PostgreSQL persistence through Prisma and Redis-backed realtime presence/pub-sub;
 - team membership, invitation links, participant/facilitator permissions, and read-only records;
-- all four rounds, three-vote limits, one-or-two key-hazard validation, the 3×3 risk matrix, controls, goals, primary goal selection, shared notes, and the closing team call;
+- guided version-2 sessions: the cause-to-outcome danger sentence builder, one focus danger, structured who/what/when/how-confirmed practical actions, a generated team commitment, a `— CHECK!` pointing call with a three-repeat team call, and deterministic strengths-first feedback;
+- full compatibility for version-1 sessions: all four rounds, three-vote limits, one-or-two key-hazard validation, the 3×3 risk matrix, controls, goals, primary goal selection, shared notes, and the closing team call;
 - direct OpenAI Responses API Structured Outputs with `gpt-5.6-luna` and realistic Image API generation with `gpt-image-2`;
 - durable database-backed image jobs with retry/reconciliation, local file storage, and private file access;
 - a browser-print report, English method guide, four worked scenarios, responsive layouts, dark mode, and an offline PWA shell.

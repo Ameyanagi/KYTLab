@@ -1,0 +1,2 @@
+ALTER TABLE "KytSession"
+  ADD COLUMN "teamCallRevision" INTEGER NOT NULL DEFAULT 0;

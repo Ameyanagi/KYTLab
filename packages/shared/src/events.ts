@@ -51,6 +51,8 @@ export const hazardEventEntitySchema = z
     id: z.string(),
     annotationId: z.string().nullable().default(null),
     body: z.string(),
+    cause: z.string().nullable().optional(),
+    phenomenon: z.string().nullable().optional(),
     hazardFactor: z.string().default(""),
     accidentType: z.string().default(""),
     unsafeState: z.string().default(""),
@@ -79,6 +81,8 @@ export const measureEventEntitySchema = z
     adopted: z.boolean().default(false),
     authorId: z.string(),
     owner: z.string().nullable().optional(),
+    timing: z.string().nullable().optional(),
+    verification: z.string().nullable().optional(),
     dueDate: dateSchema.nullable().optional(),
   })
   .passthrough();
@@ -237,6 +241,21 @@ export const sessionEventSchema = z.discriminatedUnion("type", [
     "closing-call.started",
     z.object({ goalId: z.string(), goal: z.string(), callout: z.string() }).strict(),
   ),
+  envelope(
+    "team-call.reset",
+    z.object({ completedAt: z.null(), revision: z.number().int().min(0) }).strict(),
+  ),
+  envelope(
+    "team-call.completed",
+    z
+      .object({ completedAt: dateSchema.nullable().optional(), revision: z.number().int().min(0) })
+      .strict(),
+  ),
+  // Transitional alias for the existing closing-call event family.
+  envelope(
+    "closing-call.completed",
+    z.object({ completedAt: dateSchema.nullable().optional() }).strict(),
+  ),
   envelope("presence.updated", z.object({ userIds: z.array(z.string()) }).strict()),
 ]);
 
@@ -273,10 +292,15 @@ const replace = <T extends { id: string }>(items: T[], item: T) => {
   return items.map((value, current) => (current === index ? item : value));
 };
 
-const normalizeHazard = (value: z.infer<typeof hazardEventEntitySchema>): Hazard => ({
+const normalizeHazard = (
+  value: z.infer<typeof hazardEventEntitySchema>,
+  previous?: Hazard,
+): Hazard => ({
   id: value.id,
   annotationId: value.annotationId,
   body: value.body,
+  cause: value.cause === undefined ? (previous?.cause ?? null) : value.cause,
+  phenomenon: value.phenomenon === undefined ? (previous?.phenomenon ?? null) : value.phenomenon,
   hazardFactor: value.hazardFactor,
   accidentType: value.accidentType || value.incidentType || "",
   unsafeState: value.unsafeState || value.unsafeCondition || "",
@@ -288,6 +312,24 @@ const normalizeHazard = (value: z.infer<typeof hazardEventEntitySchema>): Hazard
   likelihood: value.likelihood,
   createdAt: value.createdAt,
   updatedAt: value.updatedAt,
+});
+
+const normalizeMeasure = (
+  value: z.infer<typeof measureEventEntitySchema>,
+  previous?: Measure,
+): Measure => ({
+  id: value.id,
+  hazardId: value.hazardId,
+  title: value.title,
+  detail: value.detail,
+  category: value.category,
+  adopted: value.adopted,
+  authorId: value.authorId,
+  owner: value.owner === undefined ? (previous?.owner ?? null) : value.owner,
+  timing: value.timing === undefined ? (previous?.timing ?? null) : value.timing,
+  verification:
+    value.verification === undefined ? (previous?.verification ?? null) : value.verification,
+  dueDate: value.dueDate === undefined ? (previous?.dueDate ?? null) : value.dueDate,
 });
 
 type AiLifecycleEvent = Extract<
@@ -362,12 +404,17 @@ export function reduceSessionEvent(session: SessionState, event: SessionEvent): 
     case "hazard.created":
     case "hazard.updated":
     case "hazard.key-changed":
-    case "hazard.risk-changed":
+    case "hazard.risk-changed": {
+      const previous =
+        event.type === "hazard.created"
+          ? undefined
+          : session.hazards.find((hazard) => hazard.id === event.payload.id);
       return {
         ...session,
-        hazards: replace(session.hazards, normalizeHazard(event.payload)),
+        hazards: replace(session.hazards, normalizeHazard(event.payload, previous)),
         updatedAt,
       };
+    }
     case "hazard.deleted":
       return {
         ...session,
@@ -401,12 +448,17 @@ export function reduceSessionEvent(session: SessionState, event: SessionEvent): 
           });
     case "measure.created":
     case "measure.updated":
-    case "measure.adoption-changed":
+    case "measure.adoption-changed": {
+      const previous =
+        event.type === "measure.created"
+          ? undefined
+          : session.measures.find((measure) => measure.id === event.payload.id);
       return {
         ...session,
-        measures: replace(session.measures, event.payload as Measure),
+        measures: replace(session.measures, normalizeMeasure(event.payload, previous)),
         updatedAt,
       };
+    }
     case "measure.deleted":
       return {
         ...session,
@@ -517,6 +569,26 @@ export function reduceSessionEvent(session: SessionState, event: SessionEvent): 
       return { ...session, review: event.payload.review, updatedAt };
     case "closing-call.started":
       return { ...session, activeTeamCall: { ...event.payload, startedAt: event.at }, updatedAt };
+    case "team-call.reset":
+      return {
+        ...session,
+        teamCallCompletedAt: null,
+        teamCallRevision: event.payload.revision,
+        updatedAt,
+      };
+    case "team-call.completed":
+      return {
+        ...session,
+        teamCallCompletedAt: event.payload.completedAt ?? event.at,
+        teamCallRevision: event.payload.revision,
+        updatedAt,
+      };
+    case "closing-call.completed":
+      return {
+        ...session,
+        teamCallCompletedAt: event.payload.completedAt ?? event.at,
+        updatedAt,
+      };
     case "presence.updated":
       return {
         ...session,

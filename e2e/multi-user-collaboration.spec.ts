@@ -6,6 +6,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 
 const password = "safe-collaboration-password";
 const uniqueEmail = (prefix: string) =>
@@ -35,7 +36,17 @@ async function workedSession(request: APIRequestContext) {
     data: { teamId: team.id },
   });
   expect(example.ok(), await example.text()).toBeTruthy();
-  return example.json();
+  const session = (await example.json()) as { id: string; title: string; shareToken: string };
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: session.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+  return session;
 }
 
 const seriousAccessibilityViolations = async (page: Page) => {

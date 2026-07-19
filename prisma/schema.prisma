@@ -23,7 +23,8 @@ model User {
   hazards              Hazard[]
   measures             Measure[]
   notes                SessionNote[]
-  aiSuggestions        AiSuggestion[]
+  aiSuggestionsTriggered AiSuggestion[]            @relation("AiSuggestionTriggered")
+  aiSuggestionsDecided   AiSuggestion[]            @relation("AiSuggestionDecided")
   annotations          Annotation[]
   hazardPoints         HazardPoint[]
   votes                Vote[]
@@ -153,31 +154,35 @@ model ImageJob {
 }
 
 model KytSession {
-  id               String                   @id @default(cuid())
-  title            String
-  taskId           String
-  teamId           String
-  currentRound     Int                      @default(0)
-  status           String                   @default("active")
-  shareToken       String                   @unique
-  completedAt      DateTime?
-  imageConfirmedAt DateTime?
-  startedAt        DateTime?
-  review           Json?
-  createdAt        DateTime                 @default(now())
-  updatedAt        DateTime                 @updatedAt
-  task             Task                     @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  team             Team                     @relation(fields: [teamId], references: [id], onDelete: Restrict)
-  participants     Participant[]
-  hazards          Hazard[]
-  votes            Vote[]
-  measures         Measure[]
-  goals            ActionGoal[]
-  suggestions      AiSuggestion[]
-  notes            SessionNote[]
-  annotations      Annotation[]
-  hazardPoints     HazardPoint[]
-  healthChecks     ParticipantHealthCheck[]
+  id                  String                   @id @default(cuid())
+  title               String
+  taskId              String
+  teamId              String
+  currentRound        Int                      @default(0)
+  mode                String                   @default("standard")
+  workflowVersion     Int                      @default(2)
+  status              String                   @default("active")
+  shareToken          String                   @unique
+  completedAt         DateTime?
+  teamCallCompletedAt DateTime?
+  teamCallRevision    Int                      @default(0)
+  imageConfirmedAt    DateTime?
+  startedAt           DateTime?
+  review              Json?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  task                Task                     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  team                Team                     @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  participants        Participant[]
+  hazards             Hazard[]
+  votes               Vote[]
+  measures            Measure[]
+  goals               ActionGoal[]
+  suggestions         AiSuggestion[]
+  notes               SessionNote[]
+  annotations         Annotation[]
+  hazardPoints        HazardPoint[]
+  healthChecks        ParticipantHealthCheck[]
 
   @@index([teamId, createdAt])
   @@index([taskId])
@@ -236,6 +241,8 @@ model Hazard {
   id              String       @id @default(cuid())
   sessionId       String
   body            String
+  cause           String?
+  phenomenon      String?
   annotationId    String?
   hazardFactor    String       @default("")
   accidentType    String       @default("")
@@ -289,22 +296,24 @@ model Vote {
 }
 
 model Measure {
-  id        String       @id @default(cuid())
-  sessionId String
-  hazardId  String
-  title     String
-  detail    String       @default("")
-  category  String       @default("other")
-  owner     String?
-  dueDate   DateTime?
-  adopted   Boolean      @default(false)
-  authorId  String
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  session   KytSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  hazard    Hazard       @relation(fields: [hazardId, sessionId], references: [id, sessionId], onDelete: Cascade)
-  author    User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
-  goals     ActionGoal[]
+  id           String       @id @default(cuid())
+  sessionId    String
+  hazardId     String
+  title        String
+  detail       String       @default("")
+  category     String       @default("other")
+  owner        String?
+  timing       String?
+  verification String?
+  dueDate      DateTime?
+  adopted      Boolean      @default(false)
+  authorId     String
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  session      KytSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  hazard       Hazard       @relation(fields: [hazardId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  author       User         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  goals        ActionGoal[]
 
   @@unique([id, sessionId])
   @@index([sessionId, hazardId])
@@ -347,13 +356,17 @@ model AiSuggestion {
   inputTokens    Int?
   outputTokens   Int?
   triggeredById  String
+  decidedById    String?
+  decidedAt      DateTime?
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
   session        KytSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  triggeredBy    User       @relation(fields: [triggeredById], references: [id], onDelete: Restrict)
+  triggeredBy    User       @relation("AiSuggestionTriggered", fields: [triggeredById], references: [id], onDelete: Restrict)
+  decidedBy      User?      @relation("AiSuggestionDecided", fields: [decidedById], references: [id], onDelete: Restrict)
   job            AiJob?
 
   @@index([sessionId, round, createdAt])
+  @@index([decidedById])
 }
 
 model AiJob {

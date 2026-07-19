@@ -1,20 +1,50 @@
 import { cors } from "@elysiajs/cors";
 import {
+  actionGoalCreateSchema,
+  buildCanonicalHazardSentence,
+  buildCommitmentText,
+  commitmentCreateSchema,
+  commitmentUpdateSchema,
   gateForCompletion,
   gateForRound,
+  getNextWorkflowRound,
+  getWorkflowSequence,
   hazardCreateSchema,
   type ImageGenerationRequest,
+  measureCreateSchema,
+  normalizeCheckCall,
+  practicalActionCreateSchema,
+  practicalActionUpdateSchema,
   type Round,
   ratioSchema,
+  sessionCreateSchema,
   sessionJoinSchema,
+  type SessionMode,
+  legacyStructuredHazardCreateSchema,
+  structuredHazardCreateSchema,
+  type WorkflowVersion,
 } from "@kytlab/shared";
 import type { Prisma } from "@prisma/client";
 import { Elysia, t } from "elysia";
-import { requireUser, sessionAccess, taskAccess, teamAccess } from "./access";
-import { enqueueAiSuggestion, startAiWorker } from "./aiJobs";
-import { auth } from "./auth";
+import { z } from "zod";
+import {
+  lockedSessionAccess,
+  requireUser,
+  sessionAccess,
+  sessionMutation,
+  taskAccess,
+  teamAccess,
+} from "./access";
+import {
+  decideAiSuggestionInTransaction,
+  enqueueActiveAiSuggestion,
+  enqueueAiSuggestion,
+  startAiWorker,
+} from "./aiJobs";
+import { auth, repairStarterTeamForUserId } from "./auth";
 import { hydrateSession } from "./domain";
 import { env } from "./env";
+import { createAiAdviceRoutes, hazardAdviceSelect } from "./hazardAdvice";
 import { PublicError, requireValue } from "./http";
 import { enqueueImage, startImageWorker } from "./jobs";
 import { prisma } from "./prisma";
@@ -22,6 +52,7 @@ import { rateLimit } from "./rateLimit";
 import {
   onlineUsers,
   publishSession,
+  publishTypedSession,
   redisReady,
   refreshPresence,
   registerSocket,
@@ -35,54 +66,152 @@ const origins = env.WEB_ORIGIN;
 const safeTitle = (value: string) => value.trim().slice(0, 200);
 const shareToken = () =>
   Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64url");
-const hazardRequestSchema = hazardCreateSchema.extend({
+const markerFields = {
   xRatio: ratioSchema.optional(),
   yRatio: ratioSchema.optional(),
+};
+const markerRequestIsValid = (value: {
+  annotationId?: string | null;
+  xRatio?: number;
+  yRatio?: number;
+}) => {
+  const hasX = value.xRatio !== undefined;
+  const hasY = value.yRatio !== undefined;
+  return hasX === hasY && !(value.annotationId && hasX);
+};
+const legacyHazardCreateRequestSchema = hazardCreateSchema
+  .extend(markerFields)
+  .refine(markerRequestIsValid, "Choose an existing marker or provide both marker coordinates.");
+const structuredHazardCreateRequestSchema = z
+  .union([
+    structuredHazardCreateSchema.extend(markerFields),
+    legacyStructuredHazardCreateSchema.extend(markerFields),
+  ])
+  .refine(markerRequestIsValid, "Choose an existing marker or provide both marker coordinates.");
+const legacyHazardUpdateRequestSchema = hazardCreateSchema
+  .extend({
+    ...markerFields,
+    expectedUpdatedAt: z.string().datetime().optional(),
+    expectedAnnotationUpdatedAt: z.string().datetime().nullish(),
+  })
+  .strict()
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, "At least one hazard field is required.")
+  .refine(markerRequestIsValid, "Choose an existing marker or provide both marker coordinates.");
+const structuredHazardUpdateRequestSchema = z
+  .object({
+    annotationId: z.string().min(1).nullish(),
+    body: z.string().trim().min(1).max(1000).optional(),
+    cause: z.string().trim().min(1).max(500).optional(),
+    phenomenon: z.string().trim().min(1).max(1000).optional(),
+    ...markerFields,
+    expectedUpdatedAt: z.string().datetime().optional(),
+    expectedAnnotationUpdatedAt: z.string().datetime().nullish(),
+  })
+  .refine(
+    (value) =>
+      value.body !== undefined ||
+      value.cause !== undefined ||
+      value.phenomenon !== undefined ||
+      value.annotationId !== undefined ||
+      value.xRatio !== undefined,
+    "At least one danger field is required.",
+  )
+  .refine(
+    (value) =>
+      value.body !== undefined ||
+      (value.cause === undefined && value.phenomenon === undefined) ||
+      (value.cause !== undefined && value.phenomenon !== undefined),
+    "Update the whole danger sentence or both legacy fields.",
+  )
+  .refine(markerRequestIsValid, "Choose an existing marker or provide both marker coordinates.");
+const legacyDateSchema = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(Date.parse(value)), "Enter a valid date.");
+const legacyMeasureCreateRequestSchema = measureCreateSchema.extend({
+  title: z.string().trim().min(1).max(300),
+  detail: z.string().trim().max(1000).default(""),
+  category: z.string().trim().max(30).default("other"),
+  owner: z.string().trim().max(200).nullish(),
+  dueDate: legacyDateSchema.nullish(),
 });
+const legacyMeasureUpdateRequestSchema = legacyMeasureCreateRequestSchema
+  .omit({ hazardId: true })
+  .partial()
+  .refine(
+    (value) => Object.keys(value).length > 0,
+    "At least one countermeasure field is required.",
+  );
+const legacyGoalCreateRequestSchema = actionGoalCreateSchema.extend({
+  callout: z.string().trim().max(200).default(""),
+  dueDate: legacyDateSchema.nullish(),
+});
+const legacyGoalUpdateRequestSchema = legacyGoalCreateRequestSchema
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, "At least one goal field is required.");
 const publish = (sessionId: string, type: string, payload: unknown) =>
   publishSession(sessionId, type, payload).catch((error) =>
     console.warn("Realtime publish failed", error),
   );
+const publishTeamCallReset = (sessionId: string, revision: number) =>
+  publishTypedSession(sessionId, "team-call.reset", {
+    completedAt: null,
+    revision,
+  }).catch((error) => console.warn("Realtime publish failed", error));
 const sessionSnapshot = async (sessionId: string, userId: string) =>
   hydrateSession(sessionId, userId, await onlineUsers(sessionId));
+const transactionSessionSnapshot = (
+  tx: Prisma.TransactionClient,
+  sessionId: string,
+  userId: string,
+) => hydrateSession(sessionId, userId, [], tx);
 const aiInput = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const safeAiSession = (session: Awaited<ReturnType<typeof sessionSnapshot>>) => {
   const { shareToken: _shareToken, viewer: _viewer, ...safe } = session;
   return safe;
 };
+const asRecord = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+const asRecords = (value: unknown) => (Array.isArray(value) ? value.map(asRecord) : []);
+const asStrings = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+const text = (value: unknown) => (typeof value === "string" ? value : "");
 function roundReviewUi(round: number, value: unknown) {
-  const result = value as Record<string, any>;
+  const result = asRecord(value);
   if (round === 1)
     return {
-      summary: result.summary ?? "",
-      suggestions: (result.missing_hazards ?? []).map((item: any) => ({
-        title: item.title,
-        reason: item.reason,
-        riskLevel: item.risk_level,
+      summary: text(result.summary),
+      suggestions: asRecords(result.missing_hazards).map((item) => ({
+        title: text(item.title),
+        reason: text(item.reason),
+        riskLevel: text(item.risk_level),
       })),
-      questions: result.questions ?? [],
+      questions: asStrings(result.questions),
     };
   if (round === 3)
     return {
-      summary: result.improvement_summary ?? "",
-      suggestions: (result.additional_measures ?? []).map((item: any) => ({
-        title: item.title,
-        reason: item.effect,
-        riskLevel: item.difficulty,
+      summary: text(result.improvement_summary),
+      suggestions: asRecords(result.additional_measures).map((item) => ({
+        title: text(item.title),
+        reason: text(item.effect),
+        riskLevel: text(item.difficulty),
       })),
-      questions: (result.weak_measures ?? []).map((item: any) => `${item.measure}: ${item.reason}`),
+      questions: asRecords(result.weak_measures).map(
+        (item) => `${text(item.measure)}: ${text(item.reason)}`,
+      ),
     };
   return {
-    summary: result.feedback ?? "",
+    summary: text(result.feedback),
     suggestions: [
       {
         title: "Suggested goal",
-        reason: result.rewrite ?? "",
-        riskLevel: result.is_specific ? "low" : "medium",
+        reason: text(result.rewrite),
+        riskLevel: result.is_specific === true ? "low" : "medium",
       },
       {
         title: "Suggested callout",
-        reason: result.pointing_calling_suggestion ?? "",
+        reason: text(result.pointing_calling_suggestion),
         riskLevel: "low",
       },
     ],
@@ -90,11 +219,62 @@ function roundReviewUi(round: number, value: unknown) {
   };
 }
 
+type SessionWorkflow = { mode: SessionMode; workflowVersion: WorkflowVersion };
+type SessionStage = SessionWorkflow & { currentRound: number };
+const sessionWorkflow = (value: { mode?: string; workflowVersion?: number }): SessionWorkflow => ({
+  mode: value.mode === "daily" ? "daily" : "standard",
+  workflowVersion: value.workflowVersion === 2 ? 2 : 1,
+});
+const sessionStage = (value: {
+  currentRound: number;
+  mode?: string;
+  workflowVersion?: number;
+}): SessionStage => ({ ...sessionWorkflow(value), currentRound: value.currentRound });
+const isDailyV2 = (value: SessionWorkflow) => value.mode === "daily" && value.workflowVersion === 2;
+const requireV2Stage = (value: SessionStage, round: Round, message: string) => {
+  if (value.workflowVersion === 2 && value.currentRound !== round)
+    throw new PublicError(409, message);
+};
+const requireV2FinalStage = (value: SessionStage) => {
+  if (value.workflowVersion === 2 && value.currentRound !== 4)
+    throw new PublicError(409, "Reach the team commitment step before continuing.");
+};
+const resetTeamCall = (tx: Prisma.TransactionClient, sessionId: string) =>
+  tx.kytSession.update({
+    where: { id: sessionId },
+    data: { teamCallCompletedAt: null, teamCallRevision: { increment: 1 } },
+    select: { teamCallRevision: true },
+  });
+const rejectDailyRoute = (workflow: SessionWorkflow, message: string) => {
+  if (isDailyV2(workflow)) throw new PublicError(409, message);
+};
+const requireStandardAi = (workflow: SessionWorkflow) =>
+  rejectDailyRoute(
+    workflow,
+    "Optional AI advice is not available for Daily one-danger practice. Complete the guided steps instead.",
+  );
+const workedExampleHazardParts = (value: string) => {
+  const separator = value.indexOf(",");
+  if (separator < 0)
+    return {
+      cause: value.trim(),
+      phenomenon: "a worker could be injured",
+    };
+  return {
+    cause: value.slice(0, separator).trim(),
+    phenomenon: value
+      .slice(separator + 1)
+      .trim()
+      .replace(/^(?:and|causing)\s+/i, ""),
+  };
+};
+
 async function createTrainingSession(
   userId: string,
   taskId: string,
   teamId: string,
-  title?: string,
+  title: string | undefined,
+  mode: SessionMode = "standard",
 ) {
   await teamAccess(teamId, userId);
   const task = await taskAccess(taskId, userId);
@@ -108,6 +288,8 @@ async function createTrainingSession(
       title: safeTitle(title || task.title),
       taskId,
       teamId,
+      mode,
+      workflowVersion: 2,
       shareToken: shareToken(),
       participants: { create: { userId, role: "facilitator" } },
     },
@@ -123,6 +305,8 @@ async function hazardPayload(sessionId: string, hazardId: string) {
     id: hazard.id,
     annotationId: hazard.annotationId,
     body: hazard.body,
+    cause: hazard.cause,
+    phenomenon: hazard.phenomenon,
     hazardFactor: hazard.hazardFactor,
     accidentType: hazard.accidentType || hazard.incidentType,
     unsafeState: hazard.unsafeCondition,
@@ -183,6 +367,7 @@ const app = new Elysia()
   .get("/api/me", async ({ request }) => ({ user: await requireUser(request) }))
   .get("/api/dashboard", async ({ request }) => {
     const user = await requireUser(request);
+    await repairStarterTeamForUserId(user.id);
     const [memberships, tasks, sessions] = await Promise.all([
       prisma.teamMember.findMany({
         where: { userId: user.id },
@@ -247,14 +432,19 @@ const app = new Elysia()
         teamName: session.team.name,
         taskTitle: session.task.title,
         currentRound: session.currentRound,
+        mode: session.mode === "daily" ? "daily" : "standard",
+        workflowVersion: session.workflowVersion === 2 ? 2 : 1,
         status: session.status,
         participantCount: session._count.participants,
+        completedAt: session.completedAt?.toISOString() ?? null,
+        teamCallCompletedAt: session.teamCallCompletedAt?.toISOString() ?? null,
         updatedAt: session.updatedAt.toISOString(),
       })),
     };
   })
   .get("/api/teams", async ({ request }) => {
     const user = await requireUser(request);
+    await repairStarterTeamForUserId(user.id);
     return prisma.team.findMany({
       where: { members: { some: { userId: user.id } } },
       include: {
@@ -691,9 +881,12 @@ const app = new Elysia()
       teamName: session.team.name,
       taskTitle: session.task.title,
       currentRound: session.currentRound,
+      mode: session.mode === "daily" ? "daily" : "standard",
+      workflowVersion: session.workflowVersion === 2 ? 2 : 1,
       status: session.status,
       participantCount: session._count.participants,
       completedAt: session.completedAt?.toISOString() ?? null,
+      teamCallCompletedAt: session.teamCallCompletedAt?.toISOString() ?? null,
       updatedAt: session.updatedAt.toISOString(),
     }));
     return { items, total, limit, offset };
@@ -701,17 +894,19 @@ const app = new Elysia()
   .post(
     "/api/sessions",
     async ({ request, body }) => {
+      const parsed = sessionCreateSchema.safeParse(body);
+      if (!parsed.success) throw new PublicError(400, "Please check the training session details.");
       const user = await requireUser(request);
-      const created = await createTrainingSession(user.id, body.taskId, body.teamId, body.title);
+      const created = await createTrainingSession(
+        user.id,
+        parsed.data.taskId,
+        parsed.data.teamId,
+        parsed.data.title,
+        parsed.data.mode,
+      );
       return sessionSnapshot(created.id, user.id);
     },
-    {
-      body: t.Object({
-        taskId: t.String(),
-        teamId: t.String(),
-        title: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
-      }),
-    },
+    { body: t.Any() },
   )
   .get("/api/sessions/:id", async ({ request, params }) => {
     const user = await requireUser(request);
@@ -725,16 +920,21 @@ const app = new Elysia()
       if (!parsed.success)
         throw new PublicError(400, "Only a valid invitation token may be submitted.");
       const user = await requireUser(request);
-      const session = requireValue(
-        await prisma.kytSession.findUnique({ where: { id: params.id } }),
-        404,
-        "Training session not found.",
-      );
-      if (session.shareToken !== parsed.data.token)
-        throw new PublicError(403, "This invitation link is invalid or expired.");
-      await prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`INSERT INTO "TeamMember" ("id", "teamId", "userId", "role", "createdAt") VALUES (${crypto.randomUUID()}, ${session.teamId}, ${user.id}, 'member', NOW()) ON CONFLICT ("teamId", "userId") DO NOTHING`;
-        await tx.$executeRaw`INSERT INTO "Participant" ("id", "sessionId", "userId", "role", "createdAt") VALUES (${crypto.randomUUID()}, ${session.id}, ${user.id}, 'member', NOW()) ON CONFLICT ("sessionId", "userId") DO NOTHING`;
+      const session = await serializable(async (tx) => {
+        const rows = await tx.$queryRaw<
+          Array<{ id: string; teamId: string; shareToken: string; status: string }>
+        >`SELECT "id", "teamId", "shareToken", "status" FROM "KytSession" WHERE "id" = ${params.id} FOR UPDATE`;
+        const locked = requireValue(rows[0], 404, "Training session not found.");
+        if (locked.shareToken !== parsed.data.token)
+          throw new PublicError(403, "This invitation link is invalid or expired.");
+        if (locked.status !== "active")
+          throw new PublicError(
+            409,
+            "This session is complete and no longer accepts participants.",
+          );
+        await tx.$executeRaw`INSERT INTO "TeamMember" ("id", "teamId", "userId", "role", "createdAt") VALUES (${crypto.randomUUID()}, ${locked.teamId}, ${user.id}, 'member', NOW()) ON CONFLICT ("teamId", "userId") DO NOTHING`;
+        await tx.$executeRaw`INSERT INTO "Participant" ("id", "sessionId", "userId", "role", "createdAt") VALUES (${crypto.randomUUID()}, ${locked.id}, ${user.id}, 'member', NOW()) ON CONFLICT ("sessionId", "userId") DO NOTHING`;
+        return locked;
       });
       await publish(session.id, "participant.joined", { userId: user.id });
       return sessionSnapshot(session.id, user.id);
@@ -745,18 +945,31 @@ const app = new Elysia()
     "/api/sessions/:id/preparation/image",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "facilitate");
-      const session = requireValue(
-        await prisma.kytSession.findUnique({ where: { id: params.id }, include: { task: true } }),
-        404,
-        "Training session not found.",
+      const updated = await sessionMutation(
+        params.id,
+        user.id,
+        "facilitate",
+        {
+          v2Rounds: [0],
+          stageMessage: "Return to preparation before changing the illustration confirmation.",
+        },
+        async (tx) => {
+          const session = requireValue(
+            await tx.kytSession.findUnique({ where: { id: params.id }, include: { task: true } }),
+            404,
+            "Training session not found.",
+          );
+          if (body.confirmed && session.task.imageStatus !== "ready")
+            throw new PublicError(
+              409,
+              "The illustration must be ready before it can be confirmed.",
+            );
+          return tx.kytSession.update({
+            where: { id: params.id },
+            data: { imageConfirmedAt: body.confirmed ? new Date() : null },
+          });
+        },
       );
-      if (body.confirmed && session.task.imageStatus !== "ready")
-        throw new PublicError(409, "The illustration must be ready before it can be confirmed.");
-      const updated = await prisma.kytSession.update({
-        where: { id: params.id },
-        data: { imageConfirmedAt: body.confirmed ? new Date() : null },
-      });
       await publish(params.id, "preparation.image-confirmed", {
         confirmed: body.confirmed,
         confirmedAt: updated.imageConfirmedAt?.toISOString() ?? null,
@@ -769,32 +982,39 @@ const app = new Elysia()
     "/api/sessions/:id/preparation/health/:userId",
     async ({ request, params, body }) => {
       const actor = await requireUser(request);
-      await sessionAccess(params.id, actor.id, "facilitate");
-      requireValue(
-        await prisma.participant.findUnique({
-          where: { sessionId_userId: { sessionId: params.id, userId: params.userId } },
-        }),
-        404,
-        "Participant not found in this session.",
+      const check = await sessionMutation(
+        params.id,
+        actor.id,
+        "facilitate",
+        { v2Rounds: [0], stageMessage: "Return to preparation before changing readiness." },
+        async (tx) => {
+          requireValue(
+            await tx.participant.findUnique({
+              where: { sessionId_userId: { sessionId: params.id, userId: params.userId } },
+            }),
+            404,
+            "Participant not found in this session.",
+          );
+          return tx.participantHealthCheck.upsert({
+            where: { sessionId_userId: { sessionId: params.id, userId: params.userId } },
+            update: {
+              fitForWork: body.fitForWork,
+              ready: body.ready,
+              note: body.note?.trim() ?? "",
+              recordedById: actor.id,
+              checkedAt: new Date(),
+            },
+            create: {
+              sessionId: params.id,
+              userId: params.userId,
+              fitForWork: body.fitForWork,
+              ready: body.ready,
+              note: body.note?.trim() ?? "",
+              recordedById: actor.id,
+            },
+          });
+        },
       );
-      const check = await prisma.participantHealthCheck.upsert({
-        where: { sessionId_userId: { sessionId: params.id, userId: params.userId } },
-        update: {
-          fitForWork: body.fitForWork,
-          ready: body.ready,
-          note: body.note?.trim() ?? "",
-          recordedById: actor.id,
-          checkedAt: new Date(),
-        },
-        create: {
-          sessionId: params.id,
-          userId: params.userId,
-          fitForWork: body.fitForWork,
-          ready: body.ready,
-          note: body.note?.trim() ?? "",
-          recordedById: actor.id,
-        },
-      });
       await publish(params.id, "participant.health-changed", {
         userId: check.userId,
         fitForWork: check.fitForWork,
@@ -814,31 +1034,87 @@ const app = new Elysia()
   )
   .post("/api/sessions/:id/start", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "facilitate");
-    const snapshot = await sessionSnapshot(params.id, user.id);
-    const gate = gateForRound(snapshot, 1);
-    if (!gate.allowed) throw new PublicError(409, gate.reason);
-    const updated = await prisma.kytSession.update({
-      where: { id: params.id },
-      data: { currentRound: 1, startedAt: new Date() },
-    });
-    await publish(params.id, "round.changed", { round: 1 });
-    return { round: 1, startedAt: updated.startedAt };
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "facilitate",
+      { v2Rounds: [0], stageMessage: "This training session has already started." },
+      async (tx) => {
+        const snapshot = await transactionSessionSnapshot(tx, params.id, user.id);
+        const nextRound =
+          (snapshot.workflowVersion ?? 1) === 2
+            ? getNextWorkflowRound(
+                snapshot.round,
+                snapshot.mode ?? "standard",
+                snapshot.workflowVersion ?? 1,
+              )
+            : 1;
+        if (nextRound !== 1)
+          throw new PublicError(409, "This training session has already started.");
+        const gate = gateForRound(snapshot, nextRound);
+        if (!gate.allowed) throw new PublicError(409, gate.reason);
+        const updated = await tx.kytSession.update({
+          where: { id: params.id },
+          data: { currentRound: nextRound, startedAt: new Date() },
+        });
+        return { round: nextRound, startedAt: updated.startedAt };
+      },
+    );
+    await publish(params.id, "round.changed", { round: result.round });
+    return result;
   })
   .patch(
     "/api/sessions/:id/round",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "facilitate");
-      const snapshot = await sessionSnapshot(params.id, user.id);
-      const gate = gateForRound(snapshot, body.round as Round);
-      if (!gate.allowed) throw new PublicError(409, gate.reason);
-      await prisma.kytSession.update({
-        where: { id: params.id },
-        data: { currentRound: body.round },
+      const targetRound = body.round as Round;
+      const result = await sessionMutation(params.id, user.id, "facilitate", {}, async (tx) => {
+        const snapshot = await transactionSessionSnapshot(tx, params.id, user.id);
+        let movedBackward = false;
+        if ((snapshot.workflowVersion ?? 1) === 2) {
+          const sequence = getWorkflowSequence(
+            snapshot.mode ?? "standard",
+            snapshot.workflowVersion ?? 1,
+          );
+          const currentIndex = sequence.indexOf(snapshot.round);
+          const targetIndex = sequence.indexOf(targetRound);
+          if (targetIndex < 0)
+            throw new PublicError(
+              409,
+              snapshot.mode === "daily" && targetRound === 2
+                ? "Daily one-danger practice skips the voting and rating step."
+                : "Choose a step in this training workflow.",
+            );
+          movedBackward = targetIndex < currentIndex;
+          if (targetIndex > currentIndex + 1)
+            throw new PublicError(409, "Complete the current training step before moving forward.");
+          if (targetIndex === currentIndex) return { round: targetRound, revision: null };
+          if (!movedBackward) {
+            const gate = gateForRound(snapshot, targetRound);
+            if (!gate.allowed) throw new PublicError(409, gate.reason);
+          }
+        } else {
+          const gate = gateForRound(snapshot, targetRound);
+          if (!gate.allowed) throw new PublicError(409, gate.reason);
+        }
+        const updated = await tx.kytSession.update({
+          where: { id: params.id },
+          data: {
+            currentRound: targetRound,
+            ...(movedBackward
+              ? { teamCallCompletedAt: null, teamCallRevision: { increment: 1 } }
+              : {}),
+          },
+          select: { teamCallRevision: true },
+        });
+        return {
+          round: targetRound,
+          revision: movedBackward ? updated.teamCallRevision : null,
+        };
       });
-      await publish(params.id, "round.changed", { round: body.round });
-      return { round: body.round };
+      await publish(params.id, "round.changed", { round: result.round });
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
+      return { round: result.round };
     },
     { body: t.Object({ round: t.Integer({ minimum: 0, maximum: 4 }) }) },
   )
@@ -846,19 +1122,42 @@ const app = new Elysia()
     "/api/sessions/:id/status",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "manage");
-      if (body.status === "completed") {
-        const gate = gateForCompletion(await sessionSnapshot(params.id, user.id));
-        if (!gate.allowed) throw new PublicError(409, gate.reason);
-      }
-      const updated = await prisma.kytSession.update({
-        where: { id: params.id },
-        data: {
-          status: body.status,
-          completedAt:
-            body.status === "completed" ? new Date() : body.status === "active" ? null : undefined,
+      const updated = await sessionMutation(
+        params.id,
+        user.id,
+        "manage",
+        { requireActive: false },
+        async (tx, access) => {
+          if (access.session.status === body.status)
+            return tx.kytSession.findUniqueOrThrow({ where: { id: params.id } });
+          if (body.status === "completed") {
+            if (access.session.status !== "active")
+              throw new PublicError(409, "Reopen the training session before completing it again.");
+            const snapshot = await transactionSessionSnapshot(tx, params.id, user.id);
+            requireV2FinalStage(
+              sessionStage({
+                currentRound: snapshot.round,
+                mode: snapshot.mode,
+                workflowVersion: snapshot.workflowVersion,
+              }),
+            );
+            const gate = gateForCompletion(snapshot);
+            if (!gate.allowed) throw new PublicError(409, gate.reason);
+          }
+          return tx.kytSession.update({
+            where: { id: params.id },
+            data: {
+              status: body.status,
+              completedAt:
+                body.status === "completed"
+                  ? new Date()
+                  : body.status === "active"
+                    ? null
+                    : undefined,
+            },
+          });
         },
-      });
+      );
       await publish(params.id, "session.status-changed", {
         status: updated.status,
         completedAt: updated.completedAt?.toISOString() ?? null,
@@ -873,7 +1172,8 @@ const app = new Elysia()
   )
   .post("/api/sessions/:id/review", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "manage");
+    const access = await sessionAccess(params.id, user.id, "manage");
+    requireStandardAi(sessionWorkflow(access.session));
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
@@ -894,8 +1194,9 @@ const app = new Elysia()
   })
   .delete("/api/sessions/:id", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "manage");
-    await prisma.kytSession.delete({ where: { id: params.id } });
+    await sessionMutation(params.id, user.id, "manage", { requireActive: false }, (tx) =>
+      tx.kytSession.delete({ where: { id: params.id } }),
+    );
     await publish(params.id, "session.deleted", { id: params.id });
     return { ok: true };
   })
@@ -903,22 +1204,36 @@ const app = new Elysia()
     "/api/sessions/:id/annotations",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const annotation = await prisma.annotation.create({
-        data: {
-          sessionId: params.id,
-          round: 1,
-          xRatio: body.xRatio,
-          yRatio: body.yRatio,
-          label: body.label?.trim() ?? "",
-          authorId: user.id,
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "write",
+        { v2Rounds: [1], stageMessage: "Return to the danger step before changing markers." },
+        async (tx, access) => {
+          const annotation = await tx.annotation.create({
+            data: {
+              sessionId: params.id,
+              round: 1,
+              xRatio: body.xRatio,
+              yRatio: body.yRatio,
+              label: body.label?.trim() ?? "",
+              authorId: user.id,
+            },
+          });
+          const revision =
+            access.session.workflowVersion === 2
+              ? (await resetTeamCall(tx, params.id)).teamCallRevision
+              : null;
+          return { annotation, revision };
         },
-      });
+      );
+      const { annotation } = result;
       await publish(params.id, "annotation.created", {
         ...annotation,
         createdAt: annotation.createdAt.toISOString(),
         updatedAt: annotation.updatedAt.toISOString(),
       });
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
       return annotation;
     },
     {
@@ -933,23 +1248,37 @@ const app = new Elysia()
     "/api/sessions/:id/annotations/:annotationId",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const annotation = requireValue(
-        await prisma.annotation.findFirst({
-          where: { id: params.annotationId, sessionId: params.id },
-        }),
-        404,
-        "Marker not found in this session.",
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "write",
+        { v2Rounds: [1], stageMessage: "Return to the danger step before changing markers." },
+        async (tx, access) => {
+          const annotation = requireValue(
+            await tx.annotation.findFirst({
+              where: { id: params.annotationId, sessionId: params.id },
+            }),
+            404,
+            "Marker not found in this session.",
+          );
+          const updated = await tx.annotation.update({
+            where: { id: annotation.id },
+            data: { xRatio: body.xRatio, yRatio: body.yRatio, label: body.label?.trim() },
+          });
+          const revision =
+            access.session.workflowVersion === 2
+              ? (await resetTeamCall(tx, params.id)).teamCallRevision
+              : null;
+          return { updated, revision };
+        },
       );
-      const updated = await prisma.annotation.update({
-        where: { id: annotation.id },
-        data: { xRatio: body.xRatio, yRatio: body.yRatio, label: body.label?.trim() },
-      });
+      const { updated } = result;
       await publish(params.id, "annotation.updated", {
         ...updated,
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       });
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
       return updated;
     },
     {
@@ -964,37 +1293,59 @@ const app = new Elysia()
   )
   .delete("/api/sessions/:id/annotations/:annotationId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const annotation = requireValue(
-      await prisma.annotation.findFirst({
-        where: { id: params.annotationId, sessionId: params.id },
-      }),
-      404,
-      "Marker not found in this session.",
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "write",
+      { v2Rounds: [1], stageMessage: "Return to the danger step before changing markers." },
+      async (tx, access) => {
+        const annotation = requireValue(
+          await tx.annotation.findFirst({
+            where: { id: params.annotationId, sessionId: params.id },
+          }),
+          404,
+          "Marker not found in this session.",
+        );
+        await tx.annotation.delete({ where: { id: annotation.id } });
+        const revision =
+          access.session.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { annotation, revision };
+      },
     );
-    await prisma.annotation.delete({ where: { id: annotation.id } });
-    await publish(params.id, "annotation.deleted", { id: annotation.id });
+    await publish(params.id, "annotation.deleted", { id: result.annotation.id });
+    if (result.revision) await publishTeamCallReset(params.id, result.revision);
     return { ok: true };
   })
   .post(
     "/api/sessions/:id/hazards",
     async ({ request, params, body }) => {
-      const parsed = hazardRequestSchema.safeParse(body);
-      if (!parsed.success) throw new PublicError(400, "Please check the hazard statement fields.");
-      const input = parsed.data;
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const created = await prisma.$transaction(async (tx) => {
-        let annotationId = input.annotationId ?? null;
-        if (annotationId)
-          requireValue(
-            await tx.annotation.findFirst({ where: { id: annotationId, sessionId: params.id } }),
-            400,
-            "Choose a marker from this session.",
-          );
-        if (!annotationId && input.xRatio !== undefined && input.yRatio !== undefined)
-          annotationId = (
-            await tx.annotation.create({
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        1,
+        "Start the training before adding or changing dangers.",
+      );
+      if (workflow.workflowVersion === 2) {
+        const parsed = structuredHazardCreateRequestSchema.safeParse(body);
+        if (!parsed.success) throw new PublicError(400, "Write one clear danger sentence.");
+        const input = parsed.data;
+        const createHazard = async (tx: Prisma.TransactionClient) => {
+          if (isDailyV2(workflow) && (await tx.hazard.count({ where: { sessionId: params.id } })))
+            throw new PublicError(409, "Daily one-danger practice allows exactly one danger.");
+          let annotationId = input.annotationId ?? null;
+          let createdAnnotation = null;
+          if (annotationId)
+            requireValue(
+              await tx.annotation.findFirst({ where: { id: annotationId, sessionId: params.id } }),
+              400,
+              "Choose a marker from this session.",
+            );
+          if (input.xRatio !== undefined && input.yRatio !== undefined) {
+            createdAnnotation = await tx.annotation.create({
               data: {
                 sessionId: params.id,
                 round: 1,
@@ -1002,13 +1353,92 @@ const app = new Elysia()
                 yRatio: input.yRatio,
                 authorId: user.id,
               },
-            })
-          ).id;
+            });
+            annotationId = createdAnnotation.id;
+          }
+          const hazard = await tx.hazard.create({
+            data: {
+              sessionId: params.id,
+              annotationId,
+              cause: "cause" in input ? input.cause : null,
+              phenomenon: "phenomenon" in input ? input.phenomenon : null,
+              body:
+                "body" in input
+                  ? input.body
+                  : buildCanonicalHazardSentence(input.cause, input.phenomenon),
+              authorId: user.id,
+            },
+          });
+          if (isDailyV2(workflow))
+            await tx.hazardPoint.create({
+              data: {
+                sessionId: params.id,
+                hazardId: hazard.id,
+                createdById: user.id,
+              },
+            });
+          const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+          return { hazard, createdAnnotation, revision };
+        };
+        const created = await sessionMutation(
+          params.id,
+          user.id,
+          "write",
+          {
+            v2Rounds: [1],
+            stageMessage: "Return to the danger step before adding or changing dangers.",
+          },
+          async (tx, locked) => {
+            if (locked.session.workflowVersion !== 2)
+              throw new PublicError(409, "Use the legacy danger form for this session.");
+            return createHazard(tx);
+          },
+        );
+        if (created.createdAnnotation)
+          await publish(params.id, "annotation.created", {
+            ...created.createdAnnotation,
+            createdAt: created.createdAnnotation.createdAt.toISOString(),
+            updatedAt: created.createdAnnotation.updatedAt.toISOString(),
+          });
+        const result = await hazardPayload(params.id, created.hazard.id);
+        await publish(params.id, "hazard.created", result);
+        await publishTeamCallReset(params.id, created.revision);
+        return result;
+      }
+
+      const parsed = legacyHazardCreateRequestSchema.safeParse(body);
+      if (!parsed.success) throw new PublicError(400, "Please check the hazard statement fields.");
+      const input = parsed.data;
+      const created = await sessionMutation(params.id, user.id, "write", {}, async (tx, locked) => {
+        if (locked.session.workflowVersion === 2)
+          throw new PublicError(409, "Use the structured danger form for this session.");
+        let annotationId = input.annotationId ?? null;
+        let createdAnnotation = null;
+        if (annotationId)
+          requireValue(
+            await tx.annotation.findFirst({ where: { id: annotationId, sessionId: params.id } }),
+            400,
+            "Choose a marker from this session.",
+          );
+        if (input.xRatio !== undefined && input.yRatio !== undefined) {
+          createdAnnotation = await tx.annotation.create({
+            data: {
+              sessionId: params.id,
+              round: 1,
+              xRatio: input.xRatio,
+              yRatio: input.yRatio,
+              authorId: user.id,
+            },
+          });
+          annotationId = createdAnnotation.id;
+        }
         const hazard = await tx.hazard.create({
           data: {
             sessionId: params.id,
             annotationId,
             body: input.body,
+            cause: input.cause,
+            phenomenon: input.phenomenon,
             hazardFactor: input.hazardFactor,
             accidentType: input.accidentType,
             unsafeCondition: input.unsafeState,
@@ -1017,18 +1447,13 @@ const app = new Elysia()
             authorId: user.id,
           },
         });
-        return {
-          hazard,
-          annotation: annotationId
-            ? await tx.annotation.findUnique({ where: { id: annotationId } })
-            : null,
-        };
+        return { hazard, createdAnnotation };
       });
-      if (created.annotation)
+      if (created.createdAnnotation)
         await publish(params.id, "annotation.created", {
-          ...created.annotation,
-          createdAt: created.annotation.createdAt.toISOString(),
-          updatedAt: created.annotation.updatedAt.toISOString(),
+          ...created.createdAnnotation,
+          createdAt: created.createdAnnotation.createdAt.toISOString(),
+          updatedAt: created.createdAnnotation.updatedAt.toISOString(),
         });
       const result = await hazardPayload(params.id, created.hazard.id);
       await publish(params.id, "hazard.created", result);
@@ -1040,65 +1465,221 @@ const app = new Elysia()
     "/api/sessions/:id/hazards/:hazardId",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const hazard = requireValue(
-        await prisma.hazard.findFirst({ where: { id: params.hazardId, sessionId: params.id } }),
-        404,
-        "Hazard not found in this session.",
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        1,
+        "Start the training before adding or changing dangers.",
       );
-      if (body.annotationId)
-        requireValue(
-          await prisma.annotation.findFirst({
-            where: { id: body.annotationId, sessionId: params.id },
-          }),
-          400,
-          "Choose a marker from this session.",
+      if (workflow.workflowVersion === 2) {
+        const parsed = structuredHazardUpdateRequestSchema.safeParse(body);
+        if (!parsed.success) throw new PublicError(400, "Please check the danger sentence fields.");
+        const input = parsed.data;
+        const result = await sessionMutation(
+          params.id,
+          user.id,
+          "write",
+          {
+            v2Rounds: [1],
+            stageMessage: "Return to the danger step before adding or changing dangers.",
+          },
+          async (tx, locked) => {
+            if (locked.session.workflowVersion !== 2)
+              throw new PublicError(409, "Use the legacy danger form for this session.");
+            const hazard = requireValue(
+              await tx.hazard.findFirst({
+                where: { id: params.hazardId, sessionId: params.id },
+                include: { annotation: { select: { updatedAt: true } } },
+              }),
+              404,
+              "Danger not found in this session.",
+            );
+            if (
+              input.expectedUpdatedAt &&
+              hazard.updatedAt.toISOString() !== input.expectedUpdatedAt
+            )
+              throw new PublicError(
+                409,
+                "This danger changed after the AI advice was created. Review the latest version before applying it.",
+              );
+            if (
+              input.expectedAnnotationUpdatedAt !== undefined &&
+              (hazard.annotation?.updatedAt.toISOString() ?? null) !==
+                input.expectedAnnotationUpdatedAt
+            )
+              throw new PublicError(
+                409,
+                "The scene marker changed after the AI advice was created. Review the latest version before applying it.",
+              );
+            const sentenceUpdate = input.body?.trim();
+            const cause = sentenceUpdate ? null : (input.cause ?? hazard.cause);
+            const phenomenon = sentenceUpdate ? null : (input.phenomenon ?? hazard.phenomenon);
+            const bodyText =
+              sentenceUpdate ??
+              (cause?.trim() && phenomenon?.trim()
+                ? buildCanonicalHazardSentence(cause, phenomenon)
+                : hazard.body);
+            let annotationId = input.annotationId;
+            let createdAnnotation = null;
+            if (annotationId)
+              requireValue(
+                await tx.annotation.findFirst({
+                  where: { id: annotationId, sessionId: params.id },
+                }),
+                400,
+                "Choose a marker from this session.",
+              );
+            if (input.xRatio !== undefined && input.yRatio !== undefined) {
+              createdAnnotation = await tx.annotation.create({
+                data: {
+                  sessionId: params.id,
+                  round: 1,
+                  xRatio: input.xRatio,
+                  yRatio: input.yRatio,
+                  authorId: user.id,
+                },
+              });
+              annotationId = createdAnnotation.id;
+            }
+            await tx.hazard.update({
+              where: { id: hazard.id },
+              data: {
+                cause,
+                phenomenon,
+                body: bodyText,
+                annotationId,
+              },
+            });
+            const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+            return { hazardId: hazard.id, createdAnnotation, revision };
+          },
         );
-      await prisma.hazard.update({
-        where: { id: hazard.id },
-        data: {
-          body: body.body?.trim(),
-          annotationId: body.annotationId,
-          hazardFactor: body.hazardFactor?.trim(),
-          accidentType: body.accidentType?.trim(),
-          unsafeCondition: body.unsafeState?.trim(),
-          unsafeAction: body.unsafeAction?.trim(),
-          incidentType: body.accidentType?.trim(),
-        },
+        if (result.createdAnnotation)
+          await publish(params.id, "annotation.created", {
+            ...result.createdAnnotation,
+            createdAt: result.createdAnnotation.createdAt.toISOString(),
+            updatedAt: result.createdAnnotation.updatedAt.toISOString(),
+          });
+        const updated = await hazardPayload(params.id, result.hazardId);
+        await publish(params.id, "hazard.updated", updated);
+        await publishTeamCallReset(params.id, result.revision);
+        return updated;
+      }
+
+      const parsed = legacyHazardUpdateRequestSchema.safeParse(body);
+      if (!parsed.success) throw new PublicError(400, "Please check the hazard statement fields.");
+      const input = parsed.data;
+      const result = await sessionMutation(params.id, user.id, "write", {}, async (tx, locked) => {
+        if (locked.session.workflowVersion === 2)
+          throw new PublicError(409, "Use the structured danger form for this session.");
+        const hazard = requireValue(
+          await tx.hazard.findFirst({
+            where: { id: params.hazardId, sessionId: params.id },
+            include: { annotation: { select: { updatedAt: true } } },
+          }),
+          404,
+          "Hazard not found in this session.",
+        );
+        if (input.expectedUpdatedAt && hazard.updatedAt.toISOString() !== input.expectedUpdatedAt)
+          throw new PublicError(
+            409,
+            "This hazard changed after the AI advice was created. Review the latest version before applying it.",
+          );
+        if (
+          input.expectedAnnotationUpdatedAt !== undefined &&
+          (hazard.annotation?.updatedAt.toISOString() ?? null) !== input.expectedAnnotationUpdatedAt
+        )
+          throw new PublicError(
+            409,
+            "The scene marker changed after the AI advice was created. Review the latest version before applying it.",
+          );
+        let annotationId = input.annotationId;
+        let createdAnnotation = null;
+        if (annotationId)
+          requireValue(
+            await tx.annotation.findFirst({ where: { id: annotationId, sessionId: params.id } }),
+            400,
+            "Choose a marker from this session.",
+          );
+        if (input.xRatio !== undefined && input.yRatio !== undefined) {
+          createdAnnotation = await tx.annotation.create({
+            data: {
+              sessionId: params.id,
+              round: 1,
+              xRatio: input.xRatio,
+              yRatio: input.yRatio,
+              authorId: user.id,
+            },
+          });
+          annotationId = createdAnnotation.id;
+        }
+        await tx.hazard.update({
+          where: { id: hazard.id },
+          data: {
+            body: input.body,
+            cause: input.cause,
+            phenomenon: input.phenomenon,
+            annotationId,
+            hazardFactor: input.hazardFactor,
+            accidentType: input.accidentType,
+            unsafeCondition: input.unsafeState,
+            unsafeAction: input.unsafeAction,
+            incidentType: input.accidentType,
+          },
+        });
+        return { hazardId: hazard.id, createdAnnotation };
       });
-      const updated = await hazardPayload(params.id, hazard.id);
+      if (result.createdAnnotation)
+        await publish(params.id, "annotation.created", {
+          ...result.createdAnnotation,
+          createdAt: result.createdAnnotation.createdAt.toISOString(),
+          updatedAt: result.createdAnnotation.updatedAt.toISOString(),
+        });
+      const updated = await hazardPayload(params.id, result.hazardId);
       await publish(params.id, "hazard.updated", updated);
       return updated;
     },
-    {
-      body: t.Partial(
-        t.Object({
-          body: t.String({ minLength: 1, maxLength: 1000 }),
-          annotationId: t.Nullable(t.String()),
-          hazardFactor: t.String({ maxLength: 500 }),
-          accidentType: t.String({ maxLength: 100 }),
-          unsafeState: t.String({ maxLength: 500 }),
-          unsafeAction: t.String({ maxLength: 500 }),
-        }),
-      ),
-    },
+    { body: t.Any() },
   )
   .delete("/api/sessions/:id/hazards/:hazardId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const hazard = requireValue(
-      await prisma.hazard.findFirst({ where: { id: params.hazardId, sessionId: params.id } }),
-      404,
-      "Hazard not found in this session.",
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireV2Stage(sessionStage(access.session), 1, "Start the training before changing dangers.");
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "write",
+      { v2Rounds: [1], stageMessage: "Return to the danger step before changing dangers." },
+      async (tx, locked) => {
+        const hazard = requireValue(
+          await tx.hazard.findFirst({ where: { id: params.hazardId, sessionId: params.id } }),
+          404,
+          "Hazard not found in this session.",
+        );
+        await tx.hazard.delete({ where: { id: hazard.id } });
+        const revision =
+          locked.session.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { hazard, revision };
+      },
     );
-    await prisma.hazard.delete({ where: { id: hazard.id } });
-    await publish(params.id, "hazard.deleted", { id: hazard.id });
+    await publish(params.id, "hazard.deleted", { id: result.hazard.id });
+    if (result.revision) await publishTeamCallReset(params.id, result.revision);
     return { ok: true };
   })
   .post("/api/sessions/:id/hazards/:hazardId/vote", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireV2Stage(sessionStage(access.session), 2, "Reach the focus danger step before voting.");
+    rejectDailyRoute(sessionWorkflow(access.session), "Daily one-danger practice skips voting.");
     const result = await serializable(async (tx) => {
+      const locked = await lockedSessionAccess(tx, params.id, user.id, "write", {
+        v2Rounds: [2],
+        stageMessage: "Return to the focus danger step before voting.",
+      });
+      rejectDailyRoute(sessionWorkflow(locked.session), "Daily one-danger practice skips voting.");
       const hazard = requireValue(
         await tx.hazard.findFirst({ where: { id: params.hazardId, sessionId: params.id } }),
         404,
@@ -1129,36 +1710,93 @@ const app = new Elysia()
     "/api/sessions/:id/hazards/:hazardId/key",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "facilitate");
-      const hazard = requireValue(
-        await prisma.hazard.findFirst({
-          where: { id: params.hazardId, sessionId: params.id },
-          include: { hazardPoint: true },
-        }),
+      const access = await sessionAccess(params.id, user.id, "facilitate");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        2,
+        "Reach the focus danger step before choosing the focus.",
+      );
+      rejectDailyRoute(
+        workflow,
+        "Daily one-danger practice automatically uses its single danger as the focus.",
+      );
+      const change = await sessionMutation(
+        params.id,
+        user.id,
+        "facilitate",
+        {
+          v2Rounds: [2],
+          stageMessage: "Return to the focus danger step before choosing the focus.",
+        },
+        async (tx, locked) => {
+          const currentWorkflow = sessionWorkflow(locked.session);
+          rejectDailyRoute(
+            currentWorkflow,
+            "Daily one-danger practice automatically uses its single danger as the focus.",
+          );
+          const hazard = requireValue(
+            await tx.hazard.findFirst({
+              where: { id: params.hazardId, sessionId: params.id },
+              include: { hazardPoint: true },
+            }),
+            404,
+            currentWorkflow.workflowVersion === 2
+              ? "Danger not found in this session."
+              : "Hazard not found in this session.",
+          );
+          if (currentWorkflow.workflowVersion === 2) {
+            if (body.isKey) {
+              if (
+                !hazard.hazardPoint &&
+                (await tx.hazardPoint.count({ where: { sessionId: params.id } })) >= 2
+              )
+                throw new PublicError(409, "Choose one or two focus dangers.");
+              await tx.hazardPoint.upsert({
+                where: { hazardId: hazard.id },
+                update: {},
+                create: { sessionId: params.id, hazardId: hazard.id, createdById: user.id },
+              });
+            } else {
+              await tx.hazardPoint.deleteMany({
+                where: { sessionId: params.id, hazardId: hazard.id },
+              });
+            }
+            const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+            return { ids: [hazard.id], revision };
+          }
+          if (
+            body.isKey &&
+            !hazard.hazardPoint &&
+            (await tx.hazardPoint.count({ where: { sessionId: params.id } })) >= 2 &&
+            !body.override
+          )
+            throw new PublicError(
+              409,
+              "Select one or two key hazards. Use the explicit override only when the facilitator decides more are required.",
+            );
+          if (body.isKey)
+            await tx.hazardPoint.upsert({
+              where: { hazardId: hazard.id },
+              update: {},
+              create: { sessionId: params.id, hazardId: hazard.id, createdById: user.id },
+            });
+          else if (hazard.hazardPoint)
+            await tx.hazardPoint.delete({ where: { hazardId: hazard.id } });
+          return { ids: [hazard.id], revision: null };
+        },
+      );
+      const changedHazardIds = change.ids;
+      const changedHazards = await Promise.all(
+        [...new Set(changedHazardIds)].map((hazardId) => hazardPayload(params.id, hazardId)),
+      );
+      for (const hazard of changedHazards) await publish(params.id, "hazard.key-changed", hazard);
+      if (change.revision) await publishTeamCallReset(params.id, change.revision);
+      return requireValue(
+        changedHazards.find((hazard) => hazard.id === params.hazardId),
         404,
         "Hazard not found in this session.",
       );
-      if (
-        body.isKey &&
-        !hazard.hazardPoint &&
-        (await prisma.hazardPoint.count({ where: { sessionId: params.id } })) >= 2 &&
-        !body.override
-      )
-        throw new PublicError(
-          409,
-          "Select one or two key hazards. Use the explicit override only when the facilitator decides more are required.",
-        );
-      if (body.isKey)
-        await prisma.hazardPoint.upsert({
-          where: { hazardId: hazard.id },
-          update: {},
-          create: { sessionId: params.id, hazardId: hazard.id, createdById: user.id },
-        });
-      else if (hazard.hazardPoint)
-        await prisma.hazardPoint.delete({ where: { hazardId: hazard.id } });
-      const updated = await hazardPayload(params.id, hazard.id);
-      await publish(params.id, "hazard.key-changed", updated);
-      return updated;
     },
     { body: t.Object({ isKey: t.Boolean(), override: t.Optional(t.Boolean()) }) },
   )
@@ -1166,20 +1804,47 @@ const app = new Elysia()
     "/api/sessions/:id/hazards/:hazardId/risk",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "facilitate");
-      const point = requireValue(
-        await prisma.hazardPoint.findFirst({
-          where: { hazardId: params.hazardId, sessionId: params.id },
-        }),
-        404,
-        "Confirmed key hazard not found in this session.",
+      const access = await sessionAccess(params.id, user.id, "facilitate");
+      requireV2Stage(
+        sessionStage(access.session),
+        2,
+        "Reach the focus danger step before rating risk.",
       );
-      await prisma.hazardPoint.update({
-        where: { id: point.id },
-        data: { severity: body.severity, likelihood: body.likelihood },
-      });
+      rejectDailyRoute(
+        sessionWorkflow(access.session),
+        "Daily one-danger practice skips risk rating.",
+      );
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "facilitate",
+        { v2Rounds: [2], stageMessage: "Return to the focus danger step before rating risk." },
+        async (tx, locked) => {
+          rejectDailyRoute(
+            sessionWorkflow(locked.session),
+            "Daily one-danger practice skips risk rating.",
+          );
+          const point = requireValue(
+            await tx.hazardPoint.findFirst({
+              where: { hazardId: params.hazardId, sessionId: params.id },
+            }),
+            404,
+            "Confirmed key hazard not found in this session.",
+          );
+          await tx.hazardPoint.update({
+            where: { id: point.id },
+            data: { severity: body.severity, likelihood: body.likelihood },
+          });
+          const revision =
+            locked.session.workflowVersion === 2
+              ? (await resetTeamCall(tx, params.id)).teamCallRevision
+              : null;
+          return { revision };
+        },
+      );
       const updated = await hazardPayload(params.id, params.hazardId);
       await publish(params.id, "hazard.risk-changed", updated);
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
       return updated;
     },
     {
@@ -1193,119 +1858,373 @@ const app = new Elysia()
     "/api/sessions/:id/measures",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      requireValue(
-        await prisma.hazard.findFirst({
-          where: { id: body.hazardId, sessionId: params.id, hazardPoint: { isNot: null } },
-        }),
-        400,
-        "Choose a key hazard from this session.",
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        3,
+        "Reach the practical action step before changing practical actions.",
       );
-      const measure = await prisma.measure.create({
-        data: {
-          sessionId: params.id,
-          hazardId: body.hazardId,
-          title: body.title.trim(),
-          detail: body.detail?.trim() ?? "",
-          category: body.category ?? "other",
-          owner: body.owner?.trim() || null,
-          dueDate: body.dueDate ? new Date(body.dueDate) : null,
-          authorId: user.id,
+      const parsed = (
+        workflow.workflowVersion === 2
+          ? practicalActionCreateSchema
+          : legacyMeasureCreateRequestSchema
+      ).safeParse(body);
+      if (!parsed.success)
+        throw new PublicError(
+          400,
+          workflow.workflowVersion === 2
+            ? "Write one clear practical action."
+            : "Please check the countermeasure fields.",
+        );
+      const input = parsed.data;
+      const createMeasure = async (tx: Prisma.TransactionClient) => {
+        requireValue(
+          await tx.hazard.findFirst({
+            where: { id: input.hazardId, sessionId: params.id, hazardPoint: { isNot: null } },
+          }),
+          400,
+          workflow.workflowVersion === 2
+            ? "Choose the focus danger from this session."
+            : "Choose a key hazard from this session.",
+        );
+        if (isDailyV2(workflow) && (await tx.measure.count({ where: { sessionId: params.id } })))
+          throw new PublicError(
+            409,
+            "Daily one-danger practice allows exactly one practical action.",
+          );
+        const measure = await tx.measure.create({
+          data: {
+            sessionId: params.id,
+            hazardId: input.hazardId,
+            title: input.title,
+            detail: input.detail,
+            category: input.category,
+            owner: input.owner || null,
+            timing: input.timing || null,
+            verification: input.verification || null,
+            dueDate: input.dueDate ? new Date(input.dueDate) : null,
+            adopted: isDailyV2(workflow),
+            authorId: user.id,
+          },
+        });
+        const revision =
+          workflow.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { measure, revision };
+      };
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "write",
+        {
+          v2Rounds: [3],
+          stageMessage: "Return to the practical action step before changing practical actions.",
         },
-      });
-      await publish(params.id, "measure.created", measure);
-      return measure;
+        async (tx, locked) => {
+          if (sessionWorkflow(locked.session).workflowVersion !== workflow.workflowVersion)
+            throw new PublicError(409, "The workflow changed. Refresh and try again.");
+          return createMeasure(tx);
+        },
+      );
+      await publish(params.id, "measure.created", result.measure);
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
+      return result.measure;
     },
-    {
-      body: t.Object({
-        hazardId: t.String(),
-        title: t.String({ minLength: 1, maxLength: 300 }),
-        detail: t.Optional(t.String({ maxLength: 1000 })),
-        category: t.Optional(t.String({ maxLength: 30 })),
-        owner: t.Optional(t.String({ maxLength: 200 })),
-        dueDate: t.Optional(t.String()),
-      }),
-    },
+    { body: t.Any() },
   )
   .patch(
     "/api/sessions/:id/measures/:measureId",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const measure = requireValue(
-        await prisma.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
-        404,
-        "Countermeasure not found in this session.",
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        3,
+        "Reach the practical action step before changing practical actions.",
       );
-      const data = {
-        ...body,
-        dueDate:
-          body.dueDate === undefined ? undefined : body.dueDate ? new Date(body.dueDate) : null,
+      const parsed = (
+        workflow.workflowVersion === 2
+          ? practicalActionUpdateSchema
+          : legacyMeasureUpdateRequestSchema
+      ).safeParse(body);
+      if (!parsed.success)
+        throw new PublicError(
+          400,
+          workflow.workflowVersion === 2
+            ? "Please check the practical action fields."
+            : "Please check the countermeasure fields.",
+        );
+      const input = parsed.data;
+      const updateMeasure = async (tx: Prisma.TransactionClient) => {
+        const measure = requireValue(
+          await tx.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
+          404,
+          workflow.workflowVersion === 2
+            ? "Practical action not found in this session."
+            : "Countermeasure not found in this session.",
+        );
+        const updated = await tx.measure.update({
+          where: { id: measure.id },
+          data: {
+            title: input.title,
+            detail: input.detail,
+            category: input.category,
+            owner: input.owner,
+            timing: input.timing,
+            verification: input.verification,
+            dueDate:
+              input.dueDate === undefined
+                ? undefined
+                : input.dueDate
+                  ? new Date(input.dueDate)
+                  : null,
+            ...(isDailyV2(workflow) ? { adopted: true } : {}),
+          },
+        });
+        const linkedGoals = [];
+        if (workflow.workflowVersion === 2) {
+          await tx.actionGoal.updateMany({
+            where: { sessionId: params.id, measureId: updated.id },
+            data: { owner: updated.owner, dueDate: updated.dueDate },
+          });
+          linkedGoals.push(
+            ...(await tx.actionGoal.findMany({
+              where: { sessionId: params.id, measureId: updated.id },
+            })),
+          );
+        }
+        const revision =
+          workflow.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { measure: updated, linkedGoals, revision };
       };
-      const updated = await prisma.measure.update({ where: { id: measure.id }, data });
-      await publish(params.id, "measure.updated", updated);
-      return updated;
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "write",
+        {
+          v2Rounds: [3],
+          stageMessage: "Return to the practical action step before changing practical actions.",
+        },
+        async (tx) => updateMeasure(tx),
+      );
+      await publish(params.id, "measure.updated", result.measure);
+      for (const goal of result.linkedGoals) await publish(params.id, "goal.updated", goal);
+      if (result.revision) await publishTeamCallReset(params.id, result.revision);
+      return result.measure;
     },
-    {
-      body: t.Partial(
-        t.Object({
-          title: t.String({ minLength: 1, maxLength: 300 }),
-          detail: t.String({ maxLength: 1000 }),
-          category: t.String({ maxLength: 30 }),
-          owner: t.Nullable(t.String({ maxLength: 200 })),
-          dueDate: t.Nullable(t.String()),
-        }),
-      ),
-    },
+    { body: t.Any() },
   )
   .patch("/api/sessions/:id/measures/:measureId/adopt", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const measure = requireValue(
-      await prisma.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
-      404,
-      "Countermeasure not found in this session.",
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireV2Stage(
+      sessionStage(access.session),
+      3,
+      "Reach the practical action step before choosing the priority action.",
     );
-    const updated = await prisma.measure.update({
-      where: { id: measure.id },
-      data: { adopted: !measure.adopted },
-    });
-    await publish(params.id, "measure.adoption-changed", updated);
-    return updated;
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "write",
+      {
+        v2Rounds: [3],
+        stageMessage: "Return to the practical action step before choosing the priority action.",
+      },
+      async (tx, locked) => {
+        const currentWorkflow = sessionWorkflow(locked.session);
+        const measure = requireValue(
+          await tx.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
+          404,
+          currentWorkflow.workflowVersion === 2
+            ? "Practical action not found in this session."
+            : "Countermeasure not found in this session.",
+        );
+        if (isDailyV2(currentWorkflow))
+          return { updated: measure, changed: [measure], revision: null };
+        if (currentWorkflow.workflowVersion === 2) {
+          const previouslyAdopted = await tx.measure.findMany({
+            where: {
+              sessionId: params.id,
+              hazardId: measure.hazardId,
+              adopted: true,
+              id: { not: measure.id },
+            },
+          });
+          await tx.measure.updateMany({
+            where: { sessionId: params.id, hazardId: measure.hazardId, id: { not: measure.id } },
+            data: { adopted: false },
+          });
+          const updated = await tx.measure.update({
+            where: { id: measure.id },
+            data: { adopted: true },
+          });
+          const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+          return {
+            updated,
+            changed: [...previouslyAdopted.map((item) => ({ ...item, adopted: false })), updated],
+            revision,
+          };
+        }
+        const updated = await tx.measure.update({
+          where: { id: measure.id },
+          data: { adopted: !measure.adopted },
+        });
+        return { updated, changed: [updated], revision: null };
+      },
+    );
+    for (const measure of result.changed)
+      await publish(params.id, "measure.adoption-changed", measure);
+    if (result.revision) await publishTeamCallReset(params.id, result.revision);
+    return result.updated;
   })
   .delete("/api/sessions/:id/measures/:measureId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const measure = requireValue(
-      await prisma.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
-      404,
-      "Countermeasure not found in this session.",
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireV2Stage(
+      sessionStage(access.session),
+      3,
+      "Reach the practical action step before changing practical actions.",
     );
-    await prisma.$transaction([
-      prisma.actionGoal.updateMany({
-        where: { sessionId: params.id, measureId: measure.id },
-        data: { measureId: null },
-      }),
-      prisma.measure.delete({ where: { id: measure.id } }),
-    ]);
-    await publish(params.id, "measure.deleted", { id: measure.id });
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "write",
+      {
+        v2Rounds: [3],
+        stageMessage: "Return to the practical action step before changing practical actions.",
+      },
+      async (tx, locked) => {
+        const value = requireValue(
+          await tx.measure.findFirst({ where: { id: params.measureId, sessionId: params.id } }),
+          404,
+          "Practical action not found in this session.",
+        );
+        await tx.actionGoal.updateMany({
+          where: { sessionId: params.id, measureId: value.id },
+          data: { measureId: null },
+        });
+        await tx.measure.delete({ where: { id: value.id } });
+        const revision =
+          locked.session.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { measure: value, revision };
+      },
+    );
+    await publish(params.id, "measure.deleted", { id: result.measure.id });
+    if (result.revision) await publishTeamCallReset(params.id, result.revision);
     return { ok: true };
   })
   .post(
     "/api/sessions/:id/goals",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      if (body.measureId)
-        requireValue(
-          await prisma.measure.findFirst({
-            where: { id: body.measureId, sessionId: params.id, adopted: true },
-          }),
-          400,
-          "Choose an adopted priority control from this session.",
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        4,
+        "Reach the team commitment step before changing the commitment.",
+      );
+      if (workflow.workflowVersion === 2) {
+        const parsed = commitmentCreateSchema.safeParse(body);
+        if (!parsed.success)
+          throw new PublicError(400, "Choose the priority action and enter a clear CHECK! call.");
+        const input = parsed.data;
+        const callout = normalizeCheckCall(input.callout);
+        if (!callout)
+          throw new PublicError(400, "Enter a meaningful point-and-say phrase, not CHECK! alone.");
+        const createGoal = async (tx: Prisma.TransactionClient) => {
+          const measure = requireValue(
+            await tx.measure.findFirst({
+              where: {
+                id: input.measureId,
+                sessionId: params.id,
+                adopted: true,
+                hazard: { hazardPoint: { isNot: null } },
+              },
+            }),
+            400,
+            "Choose an adopted practical action for the focus danger.",
+          );
+          const bodyText = input.body ?? buildCommitmentText(measure);
+          if (!bodyText)
+            throw new PublicError(409, "Write the practical action before making the commitment.");
+          const existingGoals = await tx.actionGoal.findMany({
+            where: { sessionId: params.id },
+            orderBy: [{ primary: "desc" }, { position: "asc" }],
+          });
+          const existing = existingGoals[0];
+          const duplicateIds = existingGoals.slice(1).map((goal) => goal.id);
+          if (duplicateIds.length)
+            await tx.actionGoal.deleteMany({ where: { id: { in: duplicateIds } } });
+          const goal = existing
+            ? await tx.actionGoal.update({
+                where: { id: existing.id },
+                data: {
+                  body: bodyText,
+                  callout,
+                  measureId: measure.id,
+                  primary: true,
+                  owner: measure.owner,
+                  dueDate: measure.dueDate,
+                  position: 0,
+                  authorId: user.id,
+                },
+              })
+            : await tx.actionGoal.create({
+                data: {
+                  sessionId: params.id,
+                  body: bodyText,
+                  callout,
+                  measureId: measure.id,
+                  primary: true,
+                  owner: measure.owner,
+                  dueDate: measure.dueDate,
+                  position: 0,
+                  authorId: user.id,
+                },
+              });
+          const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+          return { goal, created: !existing, duplicateIds, revision };
+        };
+        const result = await sessionMutation(
+          params.id,
+          user.id,
+          "write",
+          { v2Rounds: [4], stageMessage: "Return to the team commitment step before changing it." },
+          async (tx, locked) => {
+            if (locked.session.workflowVersion !== 2)
+              throw new PublicError(409, "Use the legacy team goal form for this session.");
+            return createGoal(tx);
+          },
         );
-      const goal = await serializable(async (tx) => {
-        if (body.primary)
+        for (const id of result.duplicateIds) await publish(params.id, "goal.deleted", { id });
+        await publish(params.id, result.created ? "goal.created" : "goal.updated", result.goal);
+        await publishTeamCallReset(params.id, result.revision);
+        return result.goal;
+      }
+
+      const parsed = legacyGoalCreateRequestSchema.safeParse(body);
+      if (!parsed.success) throw new PublicError(400, "Please check the team goal fields.");
+      const input = parsed.data;
+      const goal = await sessionMutation(params.id, user.id, "write", {}, async (tx, locked) => {
+        if (locked.session.workflowVersion === 2)
+          throw new PublicError(409, "Use the structured commitment form for this session.");
+        if (input.measureId)
+          requireValue(
+            await tx.measure.findFirst({
+              where: { id: input.measureId, sessionId: params.id, adopted: true },
+            }),
+            400,
+            "Choose an adopted priority control from this session.",
+          );
+        if (input.primary)
           await tx.actionGoal.updateMany({
             where: { sessionId: params.id },
             data: { primary: false },
@@ -1317,12 +2236,12 @@ const app = new Elysia()
         return tx.actionGoal.create({
           data: {
             sessionId: params.id,
-            body: body.body.trim(),
-            callout: body.callout?.trim() ?? "",
-            measureId: body.measureId || null,
-            primary: body.primary ?? false,
-            owner: body.owner?.trim() || null,
-            dueDate: body.dueDate ? new Date(body.dueDate) : null,
+            body: input.body,
+            callout: input.callout,
+            measureId: input.measureId || null,
+            primary: input.primary,
+            owner: input.owner || null,
+            dueDate: input.dueDate ? new Date(input.dueDate) : null,
             position: (aggregate._max.position ?? -1) + 1,
             authorId: user.id,
           },
@@ -1331,37 +2250,111 @@ const app = new Elysia()
       await publish(params.id, "goal.created", goal);
       return goal;
     },
-    {
-      body: t.Object({
-        body: t.String({ minLength: 1, maxLength: 1000 }),
-        callout: t.Optional(t.String({ maxLength: 200 })),
-        measureId: t.Optional(t.String()),
-        primary: t.Optional(t.Boolean()),
-        owner: t.Optional(t.String({ maxLength: 200 })),
-        dueDate: t.Optional(t.String()),
-      }),
-    },
+    { body: t.Any() },
   )
   .patch(
     "/api/sessions/:id/goals/:goalId",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const goal = requireValue(
-        await prisma.actionGoal.findFirst({ where: { id: params.goalId, sessionId: params.id } }),
-        404,
-        "Team goal not found in this session.",
+      const access = await sessionAccess(params.id, user.id, "write");
+      const workflow = sessionWorkflow(access.session);
+      requireV2Stage(
+        sessionStage(access.session),
+        4,
+        "Reach the team commitment step before changing the commitment.",
       );
-      if (body.measureId)
-        requireValue(
-          await prisma.measure.findFirst({
-            where: { id: body.measureId, sessionId: params.id, adopted: true },
-          }),
-          400,
-          "Choose an adopted priority control from this session.",
+      if (workflow.workflowVersion === 2) {
+        const parsed = commitmentUpdateSchema.safeParse(body);
+        if (!parsed.success) throw new PublicError(400, "Please check the team commitment fields.");
+        const input = parsed.data;
+        const result = await sessionMutation(
+          params.id,
+          user.id,
+          "write",
+          { v2Rounds: [4], stageMessage: "Return to the team commitment step before changing it." },
+          async (tx, locked) => {
+            if (locked.session.workflowVersion !== 2)
+              throw new PublicError(409, "Use the legacy team goal form for this session.");
+            const goal = requireValue(
+              await tx.actionGoal.findFirst({ where: { id: params.goalId, sessionId: params.id } }),
+              404,
+              "Team commitment not found in this session.",
+            );
+            const measureId = input.measureId ?? goal.measureId;
+            if (!measureId) throw new PublicError(400, "Choose the adopted practical action.");
+            const measure = requireValue(
+              await tx.measure.findFirst({
+                where: {
+                  id: measureId,
+                  sessionId: params.id,
+                  adopted: true,
+                  hazard: { hazardPoint: { isNot: null } },
+                },
+              }),
+              400,
+              "Choose an adopted practical action for the focus danger.",
+            );
+            const bodyText = input.body ?? goal.body ?? buildCommitmentText(measure);
+            if (!bodyText)
+              throw new PublicError(
+                409,
+                "Write the practical action before updating the commitment.",
+              );
+            const callout = normalizeCheckCall(input.callout ?? goal.callout);
+            if (!callout)
+              throw new PublicError(
+                400,
+                "Enter a meaningful point-and-say phrase, not CHECK! alone.",
+              );
+            const duplicateGoals = await tx.actionGoal.findMany({
+              where: { sessionId: params.id, id: { not: goal.id } },
+              select: { id: true },
+            });
+            if (duplicateGoals.length)
+              await tx.actionGoal.deleteMany({
+                where: { id: { in: duplicateGoals.map((item) => item.id) } },
+              });
+            const value = await tx.actionGoal.update({
+              where: { id: goal.id },
+              data: {
+                body: bodyText,
+                callout,
+                measureId: measure.id,
+                primary: true,
+                owner: measure.owner,
+                dueDate: measure.dueDate,
+              },
+            });
+            const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
+            return { goal: value, duplicateIds: duplicateGoals.map((item) => item.id), revision };
+          },
         );
-      const updated = await serializable(async (tx) => {
-        if (body.primary)
+        for (const id of result.duplicateIds) await publish(params.id, "goal.deleted", { id });
+        await publish(params.id, "goal.updated", result.goal);
+        await publishTeamCallReset(params.id, result.revision);
+        return result.goal;
+      }
+
+      const parsed = legacyGoalUpdateRequestSchema.safeParse(body);
+      if (!parsed.success) throw new PublicError(400, "Please check the team goal fields.");
+      const input = parsed.data;
+      const updated = await sessionMutation(params.id, user.id, "write", {}, async (tx, locked) => {
+        if (locked.session.workflowVersion === 2)
+          throw new PublicError(409, "Use the structured commitment form for this session.");
+        const goal = requireValue(
+          await tx.actionGoal.findFirst({ where: { id: params.goalId, sessionId: params.id } }),
+          404,
+          "Team goal not found in this session.",
+        );
+        if (input.measureId)
+          requireValue(
+            await tx.measure.findFirst({
+              where: { id: input.measureId, sessionId: params.id, adopted: true },
+            }),
+            400,
+            "Choose an adopted priority control from this session.",
+          );
+        if (input.primary)
           await tx.actionGoal.updateMany({
             where: { sessionId: params.id, id: { not: goal.id } },
             data: { primary: false },
@@ -1369,49 +2362,65 @@ const app = new Elysia()
         return tx.actionGoal.update({
           where: { id: goal.id },
           data: {
-            ...body,
-            measureId: body.measureId === "" ? null : body.measureId,
+            body: input.body,
+            callout: input.callout,
+            measureId: input.measureId === "" ? null : input.measureId,
+            primary: input.primary,
+            owner: input.owner,
             dueDate:
-              body.dueDate === undefined ? undefined : body.dueDate ? new Date(body.dueDate) : null,
+              input.dueDate === undefined
+                ? undefined
+                : input.dueDate
+                  ? new Date(input.dueDate)
+                  : null,
           },
         });
       });
       await publish(params.id, "goal.updated", updated);
       return updated;
     },
-    {
-      body: t.Partial(
-        t.Object({
-          body: t.String({ minLength: 1, maxLength: 1000 }),
-          callout: t.String({ maxLength: 200 }),
-          measureId: t.String(),
-          primary: t.Boolean(),
-          owner: t.Nullable(t.String({ maxLength: 200 })),
-          dueDate: t.Nullable(t.String()),
-        }),
-      ),
-    },
+    { body: t.Any() },
   )
   .delete("/api/sessions/:id/goals/:goalId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const goal = requireValue(
-      await prisma.actionGoal.findFirst({ where: { id: params.goalId, sessionId: params.id } }),
-      404,
-      "Team goal not found in this session.",
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireV2Stage(
+      sessionStage(access.session),
+      4,
+      "Reach the team commitment step before changing the commitment.",
     );
-    await prisma.actionGoal.delete({ where: { id: goal.id } });
-    await publish(params.id, "goal.deleted", { id: goal.id });
+    const result = await sessionMutation(
+      params.id,
+      user.id,
+      "write",
+      { v2Rounds: [4], stageMessage: "Return to the team commitment step before changing it." },
+      async (tx, locked) => {
+        const value = requireValue(
+          await tx.actionGoal.findFirst({ where: { id: params.goalId, sessionId: params.id } }),
+          404,
+          "Team commitment not found in this session.",
+        );
+        await tx.actionGoal.delete({ where: { id: value.id } });
+        const revision =
+          locked.session.workflowVersion === 2
+            ? (await resetTeamCall(tx, params.id)).teamCallRevision
+            : null;
+        return { goal: value, revision };
+      },
+    );
+    await publish(params.id, "goal.deleted", { id: result.goal.id });
+    if (result.revision) await publishTeamCallReset(params.id, result.revision);
     return { ok: true };
   })
   .post(
     "/api/sessions/:id/notes",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
-      const note = await prisma.sessionNote.create({
-        data: { sessionId: params.id, body: body.body.trim(), authorId: user.id },
-      });
+      const note = await sessionMutation(params.id, user.id, "write", {}, (tx) =>
+        tx.sessionNote.create({
+          data: { sessionId: params.id, body: body.body.trim(), authorId: user.id },
+        }),
+      );
       const payload = {
         id: note.id,
         body: note.body,
@@ -1426,74 +2435,47 @@ const app = new Elysia()
   )
   .delete("/api/sessions/:id/notes/:noteId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    const note = requireValue(
-      await prisma.sessionNote.findFirst({
-        where: { id: params.noteId, sessionId: params.id, authorId: user.id },
-      }),
-      404,
-      "You can delete only your own note.",
-    );
-    await prisma.sessionNote.delete({ where: { id: note.id } });
+    const note = await sessionMutation(params.id, user.id, "write", {}, async (tx) => {
+      const value = requireValue(
+        await tx.sessionNote.findFirst({
+          where: { id: params.noteId, sessionId: params.id, authorId: user.id },
+        }),
+        404,
+        "You can delete only your own note.",
+      );
+      await tx.sessionNote.delete({ where: { id: value.id } });
+      return value;
+    });
     await publish(params.id, "note.deleted", { id: note.id });
     return { ok: true };
   })
-  .post("/api/sessions/:id/ai/review", async ({ request, params }) => {
-    const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    await rateLimit(`ai:${user.id}`, 10);
-    if (!env.OPENAI_API_KEY)
-      throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
-    const snapshot = await sessionSnapshot(params.id, user.id);
-    if (![1, 3, 4].includes(snapshot.round))
-      throw new PublicError(400, "AI round review is available in Rounds 1, 3, and 4.");
-    const lockKey = `review:${params.id}:round:${snapshot.round}`;
-    const suggestion = await enqueueAiSuggestion({
-      sessionId: params.id,
-      round: snapshot.round as 1 | 3 | 4,
-      type: "round_review",
-      actorId: user.id,
-      lockKey,
-      snapshot: aiInput({ session: safeAiSession(snapshot) }),
-    });
-    await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: snapshot.round });
-    return { suggestionId: suggestion.id, status: "pending" };
-  })
-  .post("/api/sessions/:id/ai/hazards/:hazardId", async ({ request, params }) => {
-    const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
-    await rateLimit(`ai:${user.id}`, 10);
-    if (!env.OPENAI_API_KEY)
-      throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
-    const hazard = requireValue(
-      await prisma.hazard.findFirst({ where: { id: params.hazardId, sessionId: params.id } }),
-      404,
-      "Hazard not found in this session.",
-    );
-    const session = await sessionSnapshot(params.id, user.id);
-    const lockKey = `review:${params.id}:hazard:${hazard.id}`;
-    const suggestion = await enqueueAiSuggestion({
-      sessionId: params.id,
-      round: 1,
-      type: "hazard_review",
-      actorId: user.id,
-      lockKey,
-      snapshot: aiInput({
-        session: safeAiSession(session),
-        hazard: { body: hazard.body },
-        itemId: hazard.id,
-      }),
-    });
-    await publish(params.id, "ai.suggestion-pending", {
-      key: lockKey,
-      round: 1,
-      itemId: hazard.id,
-    });
-    return { suggestionId: suggestion.id, status: "pending" };
-  })
+  .use(
+    createAiAdviceRoutes({
+      requireUser,
+      sessionAccess,
+      rateLimit,
+      aiAvailable: Boolean(env.OPENAI_API_KEY),
+      getRoundSnapshot: async (sessionId, userId) => {
+        const snapshot = await sessionSnapshot(sessionId, userId);
+        return {
+          round: snapshot.round,
+          snapshot: aiInput({ session: safeAiSession(snapshot) }),
+        };
+      },
+      findHazard: (sessionId, hazardId) =>
+        prisma.hazard.findFirst({
+          where: { id: hazardId, sessionId },
+          select: hazardAdviceSelect,
+        }),
+      enqueueRound: enqueueActiveAiSuggestion,
+      enqueueDanger: enqueueActiveAiSuggestion,
+      publish,
+    }),
+  )
   .post("/api/sessions/:id/ai/measures/:measureId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireStandardAi(sessionWorkflow(access.session));
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
@@ -1506,13 +2488,14 @@ const app = new Elysia()
       "Countermeasure not found in this session.",
     );
     const lockKey = `review:${params.id}:measure:${measure.id}`;
-    const suggestion = await enqueueAiSuggestion({
+    const suggestion = await enqueueActiveAiSuggestion({
       sessionId: params.id,
       round: 3,
       type: "measure_rewrite",
       actorId: user.id,
       lockKey,
       snapshot: aiInput({ context: { hazard: measure.hazard.body, measure }, itemId: measure.id }),
+      expectedV2Round: 3,
     });
     await publish(params.id, "ai.suggestion-pending", {
       key: lockKey,
@@ -1523,7 +2506,8 @@ const app = new Elysia()
   })
   .post("/api/sessions/:id/ai/goals/:goalId", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "write");
+    const access = await sessionAccess(params.id, user.id, "write");
+    requireStandardAi(sessionWorkflow(access.session));
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
@@ -1536,13 +2520,14 @@ const app = new Elysia()
       "Team goal not found in this session.",
     );
     const lockKey = `review:${params.id}:goal:${goal.id}`;
-    const suggestion = await enqueueAiSuggestion({
+    const suggestion = await enqueueActiveAiSuggestion({
       sessionId: params.id,
       round: 4,
       type: "goal_rewrite",
       actorId: user.id,
       lockKey,
       snapshot: aiInput({ context: goal, itemId: goal.id }),
+      expectedV2Round: 4,
     });
     await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: 4, itemId: goal.id });
     return { suggestionId: suggestion.id, status: "pending" };
@@ -1551,7 +2536,8 @@ const app = new Elysia()
     "/api/sessions/:id/ai/callouts",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
+      const access = await sessionAccess(params.id, user.id, "write");
+      requireStandardAi(sessionWorkflow(access.session));
       await rateLimit(`ai:${user.id}`, 10);
       if (!env.OPENAI_API_KEY)
         throw new PublicError(
@@ -1559,13 +2545,14 @@ const app = new Elysia()
           "AI assistance is unavailable because OpenAI is not configured.",
         );
       const lockKey = `review:${params.id}:callouts:${Buffer.from(body.goal).toString("base64url").slice(0, 32)}`;
-      const suggestion = await enqueueAiSuggestion({
+      const suggestion = await enqueueActiveAiSuggestion({
         sessionId: params.id,
         round: 4,
         type: "callout_candidates",
         actorId: user.id,
         lockKey,
         snapshot: aiInput({ context: body }),
+        expectedV2Round: 4,
       });
       await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: 4 });
       return { suggestionId: suggestion.id, status: "pending" };
@@ -1601,30 +2588,53 @@ const app = new Elysia()
     "/api/sessions/:id/ai/suggestions/:suggestionId/:decision",
     async ({ request, params }) => {
       const user = await requireUser(request);
-      await sessionAccess(params.id, user.id, "write");
       if (!(["adopted", "rejected"] as string[]).includes(params.decision))
         throw new PublicError(400, "Choose adopted or rejected.");
-      const suggestion = requireValue(
-        await prisma.aiSuggestion.findFirst({
-          where: { id: params.suggestionId, sessionId: params.id },
+      const decision = params.decision as "adopted" | "rejected";
+      const updated = await sessionMutation(params.id, user.id, "write", {}, (tx) =>
+        decideAiSuggestionInTransaction(tx, {
+          sessionId: params.id,
+          suggestionId: params.suggestionId,
+          decision,
+          actorId: user.id,
         }),
-        404,
-        "AI suggestion not found in this session.",
       );
-      const updated = await prisma.aiSuggestion.update({
-        where: { id: suggestion.id },
-        data: { status: params.decision },
-      });
       await publish(params.id, `ai.suggestion-${params.decision}`, { id: updated.id });
       return updated;
     },
   )
   .post("/api/sessions/:id/chant", async ({ request, params }) => {
     const user = await requireUser(request);
-    await sessionAccess(params.id, user.id, "manage");
-    const snapshot = await sessionSnapshot(params.id, user.id);
-    const goal = snapshot.goals.find((item) => item.primary) ?? snapshot.goals[0];
-    if (!goal) throw new PublicError(409, "Save a team action goal before starting the team call.");
+    const goal = await sessionMutation(
+      params.id,
+      user.id,
+      "facilitate",
+      {
+        v2Rounds: [4],
+        stageMessage: "Return to the team commitment step before starting the call.",
+      },
+      async (tx) => {
+        const snapshot = await transactionSessionSnapshot(tx, params.id, user.id);
+        requireV2FinalStage(
+          sessionStage({
+            currentRound: snapshot.round,
+            mode: snapshot.mode,
+            workflowVersion: snapshot.workflowVersion,
+          }),
+        );
+        const primary = snapshot.goals.find((item) => item.primary) ?? snapshot.goals[0];
+        if (!primary)
+          throw new PublicError(409, "Save a team commitment before starting the team call.");
+        if ((snapshot.workflowVersion ?? 1) === 2) {
+          const gate = gateForCompletion({
+            ...snapshot,
+            teamCallCompletedAt: new Date().toISOString(),
+          });
+          if (!gate.allowed) throw new PublicError(409, gate.reason);
+        }
+        return primary;
+      },
+    );
     await publish(params.id, "closing-call.started", {
       goalId: goal.id,
       goal: goal.body,
@@ -1632,6 +2642,73 @@ const app = new Elysia()
     });
     return { ok: true };
   })
+  .post(
+    "/api/sessions/:id/team-call/complete",
+    async ({ request, params, body }) => {
+      const user = await requireUser(request);
+      const result = await sessionMutation(
+        params.id,
+        user.id,
+        "facilitate",
+        {
+          v2Rounds: [4],
+          stageMessage: "Return to the team commitment step before completing the call.",
+        },
+        async (tx, access) => {
+          if (
+            access.session.workflowVersion === 2 &&
+            body.revision !== access.session.teamCallRevision
+          )
+            throw new PublicError(
+              409,
+              "The team commitment changed. Repeat the current CHECK! call three times before confirming it.",
+            );
+          if (access.session.teamCallCompletedAt)
+            return {
+              completedAt: access.session.teamCallCompletedAt,
+              revision: access.session.teamCallRevision,
+              changed: false,
+            };
+          const completedAt = new Date();
+          const snapshot = await transactionSessionSnapshot(tx, params.id, user.id);
+          requireV2FinalStage(
+            sessionStage({
+              currentRound: snapshot.round,
+              mode: snapshot.mode,
+              workflowVersion: snapshot.workflowVersion,
+            }),
+          );
+          const gate = gateForCompletion({
+            ...snapshot,
+            teamCallCompletedAt: completedAt.toISOString(),
+          });
+          if (!gate.allowed) throw new PublicError(409, gate.reason);
+          const updated = await tx.kytSession.update({
+            where: { id: params.id },
+            data: { teamCallCompletedAt: completedAt },
+            select: { teamCallCompletedAt: true, teamCallRevision: true },
+          });
+          return {
+            completedAt: updated.teamCallCompletedAt ?? completedAt,
+            revision: updated.teamCallRevision,
+            changed: true,
+          };
+        },
+      );
+      if (result.changed)
+        await publishTypedSession(params.id, "team-call.completed", {
+          completedAt: result.completedAt.toISOString(),
+          revision: result.revision,
+        }).catch((error) => console.warn("Realtime publish failed", error));
+      return {
+        teamCallCompletedAt: result.completedAt.toISOString(),
+        teamCallRevision: result.revision,
+      };
+    },
+    {
+      body: t.Object({ revision: t.Optional(t.Integer({ minimum: 0 })) }),
+    },
+  )
   .get("/api/scenarios", async ({ request }) => {
     await requireUser(request);
     return prisma.scenario.findMany({ orderBy: [{ industry: "asc" }, { title: "asc" }] });
@@ -1697,6 +2774,7 @@ const app = new Elysia()
         task.id,
         body.teamId,
         `${source.title} — worked example`,
+        "standard",
       );
       const answers = source.modelAnswers as {
         hazards: string[];
@@ -1706,7 +2784,7 @@ const app = new Elysia()
         callout: string;
       };
       const hazards = await Promise.all(
-        answers.hazards.map(async (text, index) => {
+        answers.hazards.map(async (sourceText, index) => {
           const annotation =
             index < 3
               ? await prisma.annotation.create({
@@ -1719,17 +2797,23 @@ const app = new Elysia()
                   },
                 })
               : null;
-          return prisma.hazard.create({
+          const { cause, phenomenon } = workedExampleHazardParts(sourceText);
+          const hazard = await prisma.hazard.create({
             data: {
               sessionId: session.id,
-              body: text,
+              cause,
+              phenomenon,
+              body: buildCanonicalHazardSentence(cause, phenomenon),
               annotationId: annotation?.id,
               authorId: user.id,
             },
           });
+          return { hazard, sourceText };
         }),
       );
-      const key = hazards.find((hazard) => hazard.body === answers.keyHazard) ?? hazards[0];
+      const key =
+        hazards.find((item) => item.sourceText === answers.keyHazard)?.hazard ?? hazards[0]?.hazard;
+      if (!key) throw new PublicError(409, "This worked example has no danger statements.");
       await prisma.hazardPoint.create({
         data: {
           sessionId: session.id,
@@ -1740,26 +2824,37 @@ const app = new Elysia()
         },
       });
       const measures = await Promise.all(
-        answers.controls.map((text) =>
+        answers.controls.map((control, index) =>
           prisma.measure.create({
             data: {
               sessionId: session.id,
               hazardId: key.id,
-              title: text,
-              detail: text,
+              title: control,
+              detail: control,
               category: "procedure",
-              adopted: true,
+              owner: "The team",
+              timing: "before the task starts",
+              verification: "the facilitator confirms the action is in place",
+              adopted: index === 0,
               authorId: user.id,
             },
           }),
         ),
       );
+      const primaryMeasure = measures[0];
+      if (!primaryMeasure)
+        throw new PublicError(409, "This worked example has no practical actions.");
+      const commitment = buildCommitmentText(primaryMeasure);
+      const callout = normalizeCheckCall(answers.callout);
+      if (!commitment || !callout)
+        throw new PublicError(409, "This worked example has incomplete commitment material.");
       await prisma.actionGoal.create({
         data: {
           sessionId: session.id,
-          body: answers.goal,
-          callout: answers.callout,
-          measureId: measures[0]?.id,
+          body: commitment,
+          callout,
+          measureId: primaryMeasure.id,
+          owner: primaryMeasure.owner,
           position: 0,
           primary: true,
           authorId: user.id,

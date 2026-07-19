@@ -183,6 +183,9 @@ describe("session event validation", () => {
         payload: { goalId: "g1", goal: goal.body, callout: goal.callout },
         at,
       },
+      { type: "team-call.reset", payload: { completedAt: null, revision: 1 }, at },
+      { type: "team-call.completed", payload: { completedAt: at, revision: 1 }, at },
+      { type: "closing-call.completed", payload: {}, at },
       { type: "presence.updated", payload: { userIds: ["user-2"] }, at },
     ];
     for (const sample of samples)
@@ -234,6 +237,8 @@ describe("incremental session reducer", () => {
     expect(value.annotations).toHaveLength(1);
     expect(value.hazards[0]).toMatchObject({
       annotationId: "a1",
+      cause: null,
+      phenomenon: null,
       voterIds: ["user-1"],
       isKey: true,
       severity: 3,
@@ -244,6 +249,100 @@ describe("incremental session reducer", () => {
       checked({ type: "vote.deleted", payload: { hazardId: "h1", voterId: "user-1" }, at }),
     );
     expect(value.hazards[0].voterIds).toEqual([]);
+  });
+
+  test("applies new structured danger and action fields", () => {
+    let value = reduceSessionEvent(
+      session(),
+      checked({
+        type: "hazard.created",
+        payload: {
+          ...hazard,
+          cause: "The load blocks the route",
+          phenomenon: "A pedestrian could be struck",
+        },
+        at,
+      }),
+    );
+    value = reduceSessionEvent(
+      value,
+      checked({
+        type: "measure.created",
+        payload: {
+          ...measure,
+          timing: "Before moving",
+          verification: "The driver and spotter both say the route is clear",
+        },
+        at,
+      }),
+    );
+    expect(value.hazards[0]).toMatchObject({
+      cause: "The load blocks the route",
+      phenomenon: "A pedestrian could be struck",
+    });
+    expect(value.measures[0]).toMatchObject({
+      timing: "Before moving",
+      verification: "The driver and spotter both say the route is clear",
+    });
+  });
+
+  test("preserves omitted structured update fields and applies explicit null", () => {
+    let value = reduceSessionEvent(
+      session(),
+      checked({
+        type: "hazard.created",
+        payload: {
+          ...hazard,
+          cause: "The load blocks the route",
+          phenomenon: "A pedestrian could be struck",
+        },
+        at,
+      }),
+    );
+    value = reduceSessionEvent(
+      value,
+      checked({
+        type: "measure.created",
+        payload: {
+          ...measure,
+          owner: "The driver",
+          timing: "Before moving",
+          verification: "Both workers say the route is clear",
+        },
+        at,
+      }),
+    );
+
+    value = reduceSessionEvent(value, checked({ type: "hazard.updated", payload: hazard, at }));
+    value = reduceSessionEvent(value, checked({ type: "measure.updated", payload: measure, at }));
+    expect(value.hazards[0]).toMatchObject({
+      cause: "The load blocks the route",
+      phenomenon: "A pedestrian could be struck",
+    });
+    expect(value.measures[0]).toMatchObject({
+      owner: "The driver",
+      timing: "Before moving",
+      verification: "Both workers say the route is clear",
+    });
+
+    value = reduceSessionEvent(
+      value,
+      checked({
+        type: "hazard.updated",
+        payload: { ...hazard, cause: null, phenomenon: null },
+        at,
+      }),
+    );
+    value = reduceSessionEvent(
+      value,
+      checked({
+        type: "measure.updated",
+        payload: { ...measure, owner: null, timing: null, verification: null },
+        at,
+      }),
+    );
+    expect(value.hazards[0]).toMatchObject({ cause: null, phenomenon: null });
+    expect(value.measures[0]).toMatchObject({ owner: null, timing: null, verification: null });
   });
 
   test("cascades deleted hazards and annotations through controls and goal links", () => {
@@ -298,7 +397,11 @@ describe("incremental session reducer", () => {
       value,
       checked({ type: "session.status-changed", payload: { status: "completed" }, at }),
     );
-    expect(value.measures[0].adopted).toBe(true);
+    expect(value.measures[0]).toMatchObject({
+      adopted: true,
+      timing: null,
+      verification: null,
+    });
     expect(value.goals.map((item) => item.id)).toEqual(["g1", "g2"]);
     expect(value.notes?.[0].authorName).toBe("Mo");
     expect(value).toMatchObject({ status: "completed", completedAt: at });
@@ -344,6 +447,10 @@ describe("incremental session reducer", () => {
     );
     value = reduceSessionEvent(
       value,
+      checked({ type: "team-call.completed", payload: { completedAt: at, revision: 1 }, at }),
+    );
+    value = reduceSessionEvent(
+      value,
       checked({ type: "presence.updated", payload: { userIds: ["user-2"] }, at }),
     );
     expect(value.scenario).toMatchObject({
@@ -358,7 +465,24 @@ describe("incremental session reducer", () => {
     });
     expect(value.review).toEqual({ overall: "Good" });
     expect(value.activeTeamCall).toMatchObject({ goalId: "g1", startedAt: at });
+    expect(value.teamCallCompletedAt).toBe(at);
     expect(value.participants.map((item) => item.online)).toEqual([false, true]);
+  });
+
+  test("applies a typed team-call reset immediately", () => {
+    const before = {
+      ...session(),
+      teamCallCompletedAt: "2026-07-19T07:00:00.000Z",
+      teamCallRevision: 1,
+    };
+    const revision = 2;
+    const after = reduceSessionEvent(
+      before,
+      checked({ type: "team-call.reset", payload: { completedAt: null, revision }, at }),
+    );
+
+    expect(after.teamCallCompletedAt).toBeNull();
+    expect(after.teamCallRevision).toBe(revision);
   });
 
   test("never mutates the existing cache object", () => {

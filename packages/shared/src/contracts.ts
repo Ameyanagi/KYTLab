@@ -3,6 +3,10 @@ import { z } from "zod";
 export const idSchema = z.string().min(1).max(200);
 export const ratioSchema = z.number().finite().min(0).max(1);
 export const riskScoreSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+export const sessionModeSchema = z.enum(["standard", "daily"]);
+export type SessionMode = z.infer<typeof sessionModeSchema>;
+export const workflowVersionSchema = z.union([z.literal(1), z.literal(2)]);
+export type WorkflowVersion = z.infer<typeof workflowVersionSchema>;
 export const roundSchema = z.union([
   z.literal(0),
   z.literal(1),
@@ -147,8 +151,11 @@ export const sessionCreateSchema = z
     taskId: idSchema,
     teamId: idSchema,
     title: z.string().trim().min(1).max(200).optional(),
+    mode: sessionModeSchema.default("standard"),
   })
   .strict();
+
+export type SessionCreateInput = z.infer<typeof sessionCreateSchema>;
 
 export const sessionJoinSchema = z
   .object({
@@ -182,10 +189,20 @@ export const annotationUpdateSchema = annotationCreateSchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, "At least one annotation field is required.");
 
+const nullableStructuredText = (max: number) => z.string().trim().min(1).max(max).nullish();
+const requiredStructuredText = (max: number) => z.string().trim().min(1).max(max);
+export const dangerSentenceSchema = requiredStructuredText(1000).refine(
+  (value) => !value.includes("\n") && !value.includes("\r"),
+  "Enter one danger sentence.",
+);
+
+/** Legacy hazard input. Structured fields are optional so body-only version 1 data remains valid. */
 export const hazardCreateSchema = z
   .object({
     annotationId: idSchema.nullish(),
     body: z.string().trim().min(1).max(1000),
+    cause: nullableStructuredText(500),
+    phenomenon: nullableStructuredText(1000),
     hazardFactor: z.string().trim().max(500).default(""),
     accidentType: z.string().trim().max(100).default(""),
     unsafeState: z.string().trim().max(500).default(""),
@@ -197,6 +214,54 @@ export const hazardUpdateSchema = hazardCreateSchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, "At least one hazard field is required.");
 
+/** Version 2 sentence-first input. */
+export const structuredHazardCreateSchema = z
+  .object({
+    annotationId: idSchema.nullish(),
+    body: dangerSentenceSchema,
+  })
+  .strict();
+
+/** Transitional version 2 input retained for existing cause/outcome clients. */
+export const legacyStructuredHazardCreateSchema = z
+  .object({
+    annotationId: idSchema.nullish(),
+    cause: requiredStructuredText(500),
+    phenomenon: requiredStructuredText(1000),
+  })
+  .strict();
+
+export const structuredHazardUpdateSchema = structuredHazardCreateSchema
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, "At least one danger field is required.");
+
+export const legacyStructuredHazardUpdateSchema = legacyStructuredHazardCreateSchema
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, "At least one danger field is required.");
+
+export const versionTwoHazardCreateSchema = z.union([
+  structuredHazardCreateSchema,
+  legacyStructuredHazardCreateSchema,
+]);
+export const versionTwoHazardUpdateSchema = z.union([
+  structuredHazardUpdateSchema,
+  legacyStructuredHazardUpdateSchema,
+]);
+
+export const hazardCreateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? versionTwoHazardCreateSchema : hazardCreateSchema;
+export const hazardUpdateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? versionTwoHazardUpdateSchema : hazardUpdateSchema;
+
+export type LegacyHazardCreateInput = z.infer<typeof hazardCreateSchema>;
+export type StructuredHazardCreateInput = z.infer<typeof structuredHazardCreateSchema>;
+export type LegacyStructuredHazardCreateInput = z.infer<typeof legacyStructuredHazardCreateSchema>;
+export type HazardCreateInput =
+  | LegacyHazardCreateInput
+  | StructuredHazardCreateInput
+  | LegacyStructuredHazardCreateInput;
+
+/** Legacy action input with optional version 2 fields. */
 export const measureCreateSchema = z
   .object({
     hazardId: idSchema,
@@ -204,6 +269,8 @@ export const measureCreateSchema = z
     detail: z.string().trim().max(2000).default(""),
     category: controlCategorySchema.default("other"),
     owner: z.string().trim().max(200).nullish(),
+    timing: nullableStructuredText(500),
+    verification: nullableStructuredText(500),
     dueDate: z.string().datetime().nullish(),
   })
   .strict();
@@ -213,8 +280,38 @@ export const measureUpdateSchema = measureCreateSchema
   .partial()
   .refine(
     (value) => Object.keys(value).length > 0,
-    "At least one countermeasure field is required.",
+    "At least one practical action field is required.",
   );
+
+export const practicalActionCreateSchema = z
+  .object({
+    hazardId: idSchema,
+    title: requiredStructuredText(500),
+    detail: z.string().trim().max(2000).default(""),
+    category: controlCategorySchema.default("other"),
+    owner: nullableStructuredText(200),
+    timing: nullableStructuredText(500),
+    verification: nullableStructuredText(500),
+    dueDate: z.string().datetime().nullish(),
+  })
+  .strict();
+
+export const practicalActionUpdateSchema = practicalActionCreateSchema
+  .omit({ hazardId: true })
+  .partial()
+  .refine(
+    (value) => Object.keys(value).length > 0,
+    "At least one practical action field is required.",
+  );
+
+export const measureCreateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? practicalActionCreateSchema : measureCreateSchema;
+export const measureUpdateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? practicalActionUpdateSchema : measureUpdateSchema;
+
+export type LegacyMeasureCreateInput = z.infer<typeof measureCreateSchema>;
+export type PracticalActionCreateInput = z.infer<typeof practicalActionCreateSchema>;
+export type MeasureCreateInput = LegacyMeasureCreateInput | PracticalActionCreateInput;
 
 export const actionGoalCreateSchema = z
   .object({
@@ -230,6 +327,28 @@ export const actionGoalCreateSchema = z
 export const actionGoalUpdateSchema = actionGoalCreateSchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, "At least one goal field is required.");
+
+/** Version 2 input. Body is optional for existing server-derived commitments. */
+export const commitmentCreateSchema = z
+  .object({
+    measureId: idSchema,
+    body: z.string().trim().min(1).max(1000).optional(),
+    callout: z.string().trim().min(1).max(300),
+  })
+  .strict();
+
+export const commitmentUpdateSchema = commitmentCreateSchema
+  .partial()
+  .refine((value) => Object.keys(value).length > 0, "At least one commitment field is required.");
+
+export const actionGoalCreateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? commitmentCreateSchema : actionGoalCreateSchema;
+export const actionGoalUpdateSchemaForVersion = (version: WorkflowVersion) =>
+  version === 2 ? commitmentUpdateSchema : actionGoalUpdateSchema;
+
+export type LegacyActionGoalCreateInput = z.infer<typeof actionGoalCreateSchema>;
+export type CommitmentCreateInput = z.infer<typeof commitmentCreateSchema>;
+export type ActionGoalCreateInput = LegacyActionGoalCreateInput | CommitmentCreateInput;
 
 export const sessionNoteCreateSchema = z
   .object({
@@ -319,6 +438,20 @@ export const goalRewriteAiOutputSchema = z
   .strict();
 export const pointingCallingAiOutputSchema = z
   .object({ candidates: z.array(z.string().max(100)).length(5) })
+  .strict();
+export const commitmentCandidatesAiOutputSchema = z
+  .object({
+    candidates: z
+      .array(
+        z
+          .object({
+            body: z.string().trim().min(1).max(500),
+            callout: z.string().trim().min(1).max(100),
+          })
+          .strict(),
+      )
+      .length(3),
+  })
   .strict();
 export const finalReviewAiOutputSchema = z
   .object({

@@ -4,18 +4,24 @@ import {
   actionGoalCreateSchema,
   annotationCreateSchema,
   canTransitionImageStatus,
+  commitmentCandidatesAiOutputSchema,
+  commitmentCreateSchema,
   finalReviewAiOutputSchema,
   hazardCreateSchema,
+  hazardCreateSchemaForVersion,
   type ImageStatus,
   imageGenerationRequestSchema,
+  measureCreateSchemaForVersion,
   measureUpdateSchema,
   paginationSchema,
   pointingCallingAiOutputSchema,
   sessionCreateSchema,
+  sessionModeSchema,
   sourceImageMetadataSchema,
   taskCreateSchema,
   taskTemplatePresetSchema,
   teamMemberAddSchema,
+  workflowVersionSchema,
 } from "./index";
 
 describe("shared request schemas", () => {
@@ -52,6 +58,105 @@ describe("shared request schemas", () => {
       sessionCreateSchema.safeParse({ taskId: "task", teamId: "team", facilitatorId: "forged" })
         .success,
     ).toBe(false);
+  });
+
+  test("defaults new sessions to standard mode and validates workflow metadata", () => {
+    expect(sessionCreateSchema.parse({ taskId: "task", teamId: "team" })).toEqual({
+      taskId: "task",
+      teamId: "team",
+      mode: "standard",
+    });
+    expect(sessionCreateSchema.parse({ taskId: "task", teamId: "team", mode: "daily" }).mode).toBe(
+      "daily",
+    );
+    expect(sessionModeSchema.safeParse("weekly").success).toBe(false);
+    expect(workflowVersionSchema.safeParse(1).success).toBe(true);
+    expect(workflowVersionSchema.safeParse(2).success).toBe(true);
+    expect(workflowVersionSchema.safeParse(3).success).toBe(false);
+  });
+
+  test("selects legacy or structured requests by workflow version", () => {
+    expect(hazardCreateSchemaForVersion(1).safeParse({ body: "Body-only danger" }).success).toBe(
+      true,
+    );
+    expect(
+      hazardCreateSchemaForVersion(2).safeParse({
+        cause: "The route is blocked",
+        phenomenon: "A worker could be struck",
+      }).success,
+    ).toBe(true);
+    expect(hazardCreateSchemaForVersion(2).safeParse({ body: "Body-only danger" }).success).toBe(
+      true,
+    );
+    expect(
+      hazardCreateSchemaForVersion(2).safeParse({ body: "First danger\nSecond danger" }).success,
+    ).toBe(false);
+
+    expect(
+      measureCreateSchemaForVersion(1).safeParse({ hazardId: "h1", title: "Use a spotter" })
+        .success,
+    ).toBe(true);
+    expect(
+      measureCreateSchemaForVersion(2).safeParse({
+        hazardId: "h1",
+        title: "Use a spotter",
+        owner: "The driver",
+        timing: "Before moving",
+        verification: "Both workers say the route is clear",
+      }).success,
+    ).toBe(true);
+    expect(
+      measureCreateSchemaForVersion(2).safeParse({ hazardId: "h1", title: "Use a spotter" })
+        .success,
+    ).toBe(true);
+  });
+
+  test("accepts a chosen or server-derived commitment", () => {
+    expect(
+      commitmentCreateSchema.safeParse({
+        measureId: "m1",
+        body: "We will stop and check the route.",
+        callout: "Travel route clear — CHECK!",
+      }).success,
+    ).toBe(true);
+    expect(
+      commitmentCreateSchema.safeParse({
+        measureId: "m1",
+        callout: "Travel route clear — CHECK!",
+      }).success,
+    ).toBe(true);
+  });
+
+  test("validates exactly three strict AI commitment candidates", () => {
+    const candidates = [
+      { body: "We will stop and check the route.", callout: "Route clear — CHECK!" },
+      { body: "We will use a spotter.", callout: "Spotter ready — CHECK!" },
+      { body: "We will separate people and vehicles.", callout: "Crossing clear — CHECK!" },
+    ];
+    expect(commitmentCandidatesAiOutputSchema.safeParse({ candidates }).success).toBe(true);
+    expect(
+      commitmentCandidatesAiOutputSchema.safeParse({ candidates: candidates.slice(0, 2) }).success,
+    ).toBe(false);
+    expect(
+      commitmentCandidatesAiOutputSchema.safeParse({
+        candidates: candidates.map((candidate, index) =>
+          index === 0 ? { ...candidate, confidence: 0.9 } : candidate,
+        ),
+      }).success,
+    ).toBe(false);
+  });
+
+  test("keeps new structured fields optional for legacy request data", () => {
+    expect(hazardCreateSchema.parse({ body: "A legacy body-only danger" })).toMatchObject({
+      body: "A legacy body-only danger",
+    });
+    expect(
+      hazardCreateSchema.parse({
+        body: "Because the route is blocked, a worker could be struck.",
+        cause: "The route is blocked",
+        phenomenon: "A worker could be struck",
+      }),
+    ).toMatchObject({ cause: "The route is blocked", phenomenon: "A worker could be struck" });
   });
 
   test("normalizes registered-member email and structured task fields", () => {

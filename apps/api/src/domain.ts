@@ -1,4 +1,5 @@
 import type { SessionState } from "@kytlab/shared";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { requireValue } from "./http";
 
@@ -13,13 +14,16 @@ const initials = (name: string) =>
 const colorFor = (id: string) =>
   colors[[...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % colors.length];
 
+type SessionReader = Pick<Prisma.TransactionClient, "kytSession">;
+
 export async function hydrateSession(
   id: string,
   viewerUserId: string,
   onlineUserIds: string[] = [],
+  database: SessionReader = prisma,
 ): Promise<SessionState> {
   const value = requireValue(
-    await prisma.kytSession.findUnique({
+    await database.kytSession.findUnique({
       where: { id },
       include: {
         task: true,
@@ -50,6 +54,8 @@ export async function hydrateSession(
           ? "archived"
           : "active",
     round: Math.min(4, Math.max(0, value.currentRound)) as 0 | 1 | 2 | 3 | 4,
+    mode: value.mode === "daily" ? "daily" : "standard",
+    workflowVersion: value.workflowVersion === 2 ? 2 : 1,
     scenario: {
       id: value.task.id,
       title: value.task.title,
@@ -93,6 +99,8 @@ export async function hydrateSession(
       id: hazard.id,
       annotationId: hazard.annotationId,
       body: hazard.body,
+      cause: hazard.cause,
+      phenomenon: hazard.phenomenon,
       hazardFactor: hazard.hazardFactor,
       accidentType: hazard.accidentType || hazard.incidentType,
       unsafeState: hazard.unsafeCondition,
@@ -114,6 +122,8 @@ export async function hydrateSession(
       adopted: measure.adopted,
       authorId: measure.authorId,
       owner: measure.owner,
+      timing: measure.timing,
+      verification: measure.verification,
       dueDate: measure.dueDate?.toISOString() ?? null,
     })),
     goals: value.goals.map((goal) => ({
@@ -151,6 +161,8 @@ export async function hydrateSession(
       createdAt: suggestion.createdAt.toISOString(),
     })),
     completedAt: value.completedAt?.toISOString() ?? null,
+    teamCallCompletedAt: value.teamCallCompletedAt?.toISOString() ?? null,
+    teamCallRevision: value.teamCallRevision,
     imageConfirmedAt: value.imageConfirmedAt?.toISOString() ?? null,
     startedAt: value.startedAt?.toISOString() ?? null,
     review: value.review,

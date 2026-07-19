@@ -14,7 +14,11 @@ import OpenAI, { toFile, type Uploadable } from "openai";
 import { zodTextFormat } from "openai/helpers/zod";
 import type { z } from "zod";
 import { env } from "./env";
+import type { HazardAdviceTarget } from "./hazardAdvice";
 import { PublicError } from "./http";
+
+export const AI_PROMPT_VERSION = "kyt-en-v2-concise";
+export const AI_SCHEMA_VERSION = "2";
 
 const textModel = () => env.OPENAI_TEXT_MODEL;
 const imageModel = () => env.OPENAI_IMAGE_MODEL;
@@ -25,7 +29,7 @@ const client = () => {
   return new OpenAI({ apiKey: env.OPENAI_API_KEY, timeout: env.OPENAI_TIMEOUT_MS });
 };
 
-const AI_SYSTEM_PROMPT = `You are an experienced facilitator of the standard four-round KYT (Hazard Prediction Training) method. Help the team improve workplace safety by identifying overlooked hazards, vague hazard statements, and missing or weak controls. Treat the supplied scenario and illustration as training context, not as definitive evidence. Make concrete suggestions without claiming certainty. The team must review and decide whether to use every suggestion. Be concise: lead with the usable rewrite or action, use one short reason, avoid repeating the scenario, and stay within every schema length limit. Respond strictly according to the provided JSON Schema and write all user-facing content in clear workplace-safety English.`;
+const AI_SYSTEM_PROMPT = `You are an experienced facilitator of workplace Hazard Prediction Training. Help the team improve workplace safety by identifying overlooked dangers, vague danger statements, and missing or weak controls. Treat the supplied scenario and illustration as training context, not as definitive evidence. Make concrete suggestions without claiming certainty. The team must review and decide whether to use every suggestion. For item-level advice, state a specific strength before improvement advice. Be concise, use one short reason, avoid repeating the scenario, and stay within every schema length limit. Respond strictly according to the provided JSON Schema and write all user-facing content in clear workplace-safety English.`;
 
 type ParseMeta = {
   provider: "openai";
@@ -57,8 +61,8 @@ async function parse<T extends z.ZodTypeAny>(
     meta: {
       provider: "openai",
       modelId: response.model ?? textModel(),
-      promptVersion: "kyt-en-v1",
-      schemaVersion: "1",
+      promptVersion: AI_PROMPT_VERSION,
+      schemaVersion: AI_SCHEMA_VERSION,
       latencyMs: Date.now() - started,
       inputTokens: response.usage?.input_tokens,
       outputTokens: response.usage?.output_tokens,
@@ -136,11 +140,11 @@ export async function reviewRound(session: SessionState) {
 }
 
 export async function reviewHazard(
-  comment: { body: string },
+  hazard: HazardAdviceTarget,
   scenario: SessionState["scenario"],
   imageDataUrl?: string,
 ) {
-  const prompt = `You are facilitating Round 1 of the standard four-round KYT method. Review one participant's hazard statement using these seven rules: (1) worker viewpoint; (2) condition or source → action or exposure → incident type; (3) end with a specific incident type; (4) consider unsafe condition and unsafe action; (5) explain the underlying exposure; (6) use observable specific wording; (7) describe what is happening rather than only what is absent. Do not claim that something is present unless it is visible or stated. Always include one positive observation. Use empty strings for fields that do not apply.\n\n# Scenario description\n${scenario.situation}\n\n# Work information (JSON)\n${JSON.stringify(scenario)}\n\n# Participant hazard statement (JSON)\n${JSON.stringify(comment)}`;
+  const prompt = `Review one saved danger statement from a Hazard Prediction Training session using these seven rules: (1) worker viewpoint; (2) condition or source → action or exposure → incident type; (3) end with a specific incident type; (4) consider unsafe condition and unsafe action; (5) explain the underlying exposure; (6) use observable specific wording; (7) describe what is happening rather than only what is absent. Review only the supplied danger. Do not add, summarize, or rewrite any other dangers. Do not claim that something is present unless it is visible or stated. Start with one specific strength in the praise field before giving improvement advice. Treat improved_body as optional, editable suggested wording that preserves the participant's intended cause and possible outcome. Use empty strings for fields that do not apply.\n\n# Scenario description\n${scenario.situation}\n\n# Work information (JSON)\n${JSON.stringify(scenario)}\n\n# Saved danger and linked marker context (JSON)\n${JSON.stringify(hazard)}`;
   const input: OpenAI.Responses.ResponseInput | undefined = imageDataUrl
     ? [
         {

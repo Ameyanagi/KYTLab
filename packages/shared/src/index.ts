@@ -1,3 +1,5 @@
+import type { SessionMode, WorkflowVersion } from "./contracts";
+
 export type Round = 0 | 1 | 2 | 3 | 4;
 export type RiskScore = 1 | 2 | 3;
 export type ImageStatus = "pending" | "generating" | "ready" | "failed";
@@ -62,6 +64,8 @@ export interface Hazard {
   id: string;
   annotationId: string | null;
   body: string;
+  cause?: string | null;
+  phenomenon?: string | null;
   hazardFactor: string;
   accidentType: string;
   unsafeState: string;
@@ -84,6 +88,8 @@ export interface Measure {
   adopted: boolean;
   authorId: string;
   owner?: string | null;
+  timing?: string | null;
+  verification?: string | null;
   dueDate?: string | null;
 }
 
@@ -140,6 +146,8 @@ export interface SessionState {
   teamName: string;
   status: SessionStatus;
   round: Round;
+  mode?: SessionMode;
+  workflowVersion?: WorkflowVersion;
   scenario: Scenario;
   participants: Participant[];
   healthChecks: ParticipantHealth[];
@@ -155,6 +163,8 @@ export interface SessionState {
   aiActivity?: Record<string, AiActivity>;
   activeTeamCall?: ActiveTeamCall | null;
   completedAt?: string | null;
+  teamCallCompletedAt?: string | null;
+  teamCallRevision?: number;
   imageConfirmedAt?: string | null;
   startedAt?: string | null;
   review?: unknown;
@@ -186,6 +196,8 @@ export interface SessionSummary {
   teamName: string;
   taskTitle: string;
   currentRound: number;
+  mode?: SessionMode;
+  workflowVersion?: WorkflowVersion;
   status: SessionStatus;
   participantCount: number;
   updatedAt: string;
@@ -199,13 +211,13 @@ export interface DashboardData {
 }
 
 export const controlLabels: Record<ControlCategory, string> = {
-  equipment: "Engineering / equipment",
-  procedure: "Work procedure",
+  equipment: "Equipment change",
+  procedure: "Work steps",
   signage: "Signs and markings",
-  training: "Training and competency",
-  ppe: "Personal protective equipment",
-  call: "Verification and verbal callout",
-  isolation: "Isolation / restricted access",
+  training: "Training and practice",
+  ppe: "Protective equipment",
+  call: "Check and say it aloud",
+  isolation: "Shut down or keep people away",
   other: "Other",
 };
 
@@ -218,8 +230,15 @@ export function riskBand(severity: RiskScore | null, likelihood: RiskScore | nul
   return { level: "IV", label: "Critical", tone: "critical" };
 }
 
-export { enContent } from "./content/en";
-export { enContent as messages } from "./content/en";
+export {
+  dailyV2EnContent,
+  enContent,
+  enContent as messages,
+  getEnContent,
+  legacyEnContent,
+  standardV2EnContent,
+} from "./content/en";
+
 import { enContent } from "./content/en";
 export const roundMeta = enContent.rounds satisfies Record<
   Round,
@@ -227,62 +246,6 @@ export const roundMeta = enContent.rounds satisfies Record<
 >;
 
 export type WorkflowGate = { allowed: true } | { allowed: false; reason: string };
-
-export function gateForRound(session: SessionState, target: Round): WorkflowGate {
-  if (target === 0) return { allowed: true };
-  if (target === 1) {
-    if (session.scenario.imageStatus !== "ready")
-      return { allowed: false, reason: "Wait for the worksite illustration to be ready." };
-    if (!session.imageConfirmedAt)
-      return { allowed: false, reason: "The facilitator must confirm the generated illustration." };
-    if (
-      session.participants.some(
-        (participant) =>
-          !session.healthChecks.some(
-            (check) => check.userId === participant.id && check.fitForWork && check.ready,
-          ),
-      )
-    )
-      return { allowed: false, reason: "Confirm that every participant is fit and ready." };
-    return { allowed: true };
-  }
-  if (session.hazards.length < 3)
-    return { allowed: false, reason: "Identify at least three hazards before continuing." };
-  if (target === 2) return { allowed: true };
-
-  const keyHazards = session.hazards.filter((hazard) => hazard.isKey);
-  if (keyHazards.length < 1 || keyHazards.length > 2)
-    return { allowed: false, reason: "Confirm one or two key hazards before continuing." };
-  if (keyHazards.some((hazard) => !hazard.severity || !hazard.likelihood))
-    return { allowed: false, reason: "Rate severity and likelihood for every key hazard." };
-  if (target === 3) return { allowed: true };
-
-  const missingControl = keyHazards.some(
-    (hazard) =>
-      !session.measures.some((measure) => measure.hazardId === hazard.id && measure.adopted),
-  );
-  if (missingControl)
-    return { allowed: false, reason: "Adopt at least one countermeasure for every key hazard." };
-  return { allowed: true };
-}
-
-export function gateForCompletion(session: SessionState): WorkflowGate {
-  const roundFour = gateForRound(session, 4);
-  if (!roundFour.allowed) return roundFour;
-  const primary = session.goals.find((goal) => goal.primary) ?? session.goals[0];
-  if (!primary?.body.trim() || !primary.callout.trim())
-    return {
-      allowed: false,
-      reason:
-        "Save a team action goal and pointing-and-calling phrase before completing the session.",
-    };
-  if (
-    !primary.measureId ||
-    !session.measures.some((measure) => measure.id === primary.measureId && measure.adopted)
-  )
-    return { allowed: false, reason: "Link the primary goal to an adopted priority control." };
-  return { allowed: true };
-}
 
 export function canTransitionImageStatus(from: ImageStatus, to: ImageStatus) {
   if (from === to) return true;
@@ -298,3 +261,4 @@ export function canTransitionImageStatus(from: ImageStatus, to: ImageStatus) {
 export * from "./contracts";
 export * from "./events";
 export * from "./imagePrompt";
+export * from "./workflow";

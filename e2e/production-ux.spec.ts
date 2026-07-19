@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 
 const seriousAccessibilityViolations = async (page: Page) => {
   const results = await new AxeBuilder({ page })
@@ -29,7 +30,21 @@ async function createWorkedSession(page: Page) {
     { data: { teamId: team.id } },
   );
   expect(exampleResponse.ok()).toBeTruthy();
-  const session = await exampleResponse.json();
+  const session = (await exampleResponse.json()) as {
+    id: string;
+    title: string;
+    measures: Array<{ adopted: boolean }>;
+  };
+  expect(session.measures.filter((measure) => measure.adopted)).toHaveLength(1);
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: session.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
   const me = await (await page.request.get("/api/me")).json();
   const health = await page.request.put(
     `/api/sessions/${session.id}/preparation/health/${me.user.id}`,
@@ -45,7 +60,7 @@ test("presents an accessible English Field Guide landing page", async ({ page })
     page.getByRole("heading", { name: "See the work. Predict the risk. Act together." }),
   ).toBeVisible();
   await expect(page.getByAltText(/Realistic warehouse worksite/)).toBeVisible();
-  await expect(page.getByText("Hazard Prediction Training (KYT; from Japanese")).toBeVisible();
+  await expect(page.getByText(/Collaborative Hazard Prediction Training \(KYT\)/)).toBeVisible();
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
 });
 
@@ -56,18 +71,18 @@ test("supports the authenticated four-round facilitator workspace", async ({ pag
   await expect(page.getByRole("heading", { name: "Set the team action goal" })).toBeVisible();
   await expect(page.getByText("IV", { exact: true })).toHaveCount(0);
 
-  await page.getByRole("button", { name: /Round 1 Identify the hazards/i }).click();
+  await page.getByRole("button", { name: /Round 1: Identify the hazards/i }).click();
   const markerAction = page.getByRole("button", { name: "Place center marker" });
   await markerAction.focus();
   await markerAction.press("Enter");
   await expect(page.getByRole("dialog", { name: "Hazard at this marker" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: /Round 2 Select the key hazards/i }).click();
+  await page.getByRole("button", { name: /Round 2: Select the key hazards/i }).click();
   await expect(page.getByText("IV", { exact: true })).toBeVisible();
   await expect(page.locator(".risk-badge.critical")).toContainText("Critical");
 
-  await page.getByRole("button", { name: /Round 4 Set the team action goal/i }).click();
+  await page.getByRole("button", { name: /Round 4: Set the team action goal/i }).click();
   await page.getByRole("button", { name: "Start the team call" }).click();
   const teamCall = page.getByRole("dialog", { name: "Point, call, verify" });
   await expect(teamCall).toBeVisible();

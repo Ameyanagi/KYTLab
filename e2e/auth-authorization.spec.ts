@@ -1,10 +1,11 @@
 import {
-  expect,
-  test,
   type APIRequestContext,
   type Browser,
   type BrowserContext,
+  expect,
+  test,
 } from "@playwright/test";
+import { PrismaClient } from "@prisma/client";
 
 const password = "safe-security-password";
 
@@ -61,7 +62,17 @@ async function workedSession(
     data: { teamId: team.id },
   });
   expect(example.ok(), await example.text()).toBeTruthy();
-  return { session: await example.json(), team, source };
+  const session = (await example.json()) as WorkedSession["session"];
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: session.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+  return { session, team, source };
 }
 
 test("protects APIs, enforces password policy, and invalidates logout", async ({ browser }) => {
@@ -328,6 +339,15 @@ test("rejects cross-session resources and protects note authorship", async ({ br
   });
   expect(secondResponse.ok(), await secondResponse.text()).toBeTruthy();
   const second = await secondResponse.json();
+  const prisma = new PrismaClient();
+  try {
+    await prisma.kytSession.update({
+      where: { id: second.id },
+      data: { workflowVersion: 1 },
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
 
   await member.request.post(`/api/sessions/${first.session.id}/join`, {
     data: { token: first.session.shareToken },
@@ -440,13 +460,16 @@ test("persists separate annotations and complete participant CRUD with server-de
     { data: { xRatio: 0.5, yRatio: 0.55 } },
   );
   expect(moved.ok(), await moved.text()).toBeTruthy();
-  expect((await moved.json()).xRatio).toBe(0.5);
+  const movedBody = await moved.json();
+  expect(movedBody.xRatio).toBe(0.5);
 
   const edit = await member.request.patch(
     `/api/sessions/${session.id}/hazards/${memberHazard.id}`,
     {
       data: {
         body: "Stored materials block the crossing, and the forklift enters without stopping or sounding the horn, resulting in a collision.",
+        expectedUpdatedAt: memberHazard.updatedAt,
+        expectedAnnotationUpdatedAt: movedBody.updatedAt,
       },
     },
   );

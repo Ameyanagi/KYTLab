@@ -1,14 +1,29 @@
 import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type MouseEvent,
-  type RefObject,
-} from "react";
+  buildCommitmentText,
+  buildScenarioAltText,
+  type ControlCategory,
+  controlLabels,
+  enContent,
+  gateForCompletion,
+  gateForRound,
+  getDeterministicFeedback,
+  getEnContent,
+  getNextWorkflowRound,
+  getWorkflowSequence,
+  type Hazard,
+  isCompletePracticalAction,
+  isCompleteStructuredHazard,
+  type Measure,
+  normalizeCheckCall,
+  parseSessionEvent,
+  type Round,
+  reduceSessionEvent,
+  riskBand,
+  type SessionState,
+} from "@kytlab/shared";
 import {
   AlertTriangle,
+  ArrowRight,
   Bot,
   Check,
   CheckCircle2,
@@ -25,6 +40,7 @@ import {
   Menu,
   MessageSquareText,
   Moon,
+  PenLine,
   Plus,
   Radio,
   RefreshCw,
@@ -40,20 +56,17 @@ import {
   X,
 } from "lucide-react";
 import {
-  controlLabels,
-  enContent,
-  gateForCompletion,
-  gateForRound,
-  riskBand,
-  roundMeta,
-  parseSessionEvent,
-  reduceSessionEvent,
-  type ControlCategory,
-  type Hazard,
-  type Measure,
-  type Round,
-  type SessionState,
-} from "@kytlab/shared";
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+type Mutate = (path: string, options?: RequestInit) => Promise<boolean>;
 
 type Review = {
   summary: string;
@@ -65,6 +78,42 @@ type Review = {
   questions: string[];
   demo?: boolean;
   suggestionId?: string;
+};
+
+type HazardAdvice = {
+  improved_body: string;
+  improved_hazard_factor: string;
+  unsafe_state: string;
+  unsafe_act: string;
+  accident_type: string;
+  praise: string;
+  assessment: string;
+  suggestionId?: string;
+};
+
+const hazardAdviceSnapshot = (hazard: Hazard, session: SessionState) => {
+  const annotation = hazard.annotationId
+    ? session.annotations.find((item) => item.id === hazard.annotationId)
+    : undefined;
+  return JSON.stringify({
+    annotationId: hazard.annotationId,
+    annotation: annotation
+      ? {
+          xRatio: annotation.xRatio,
+          yRatio: annotation.yRatio,
+          label: annotation.label,
+          updatedAt: annotation.updatedAt,
+        }
+      : null,
+    body: hazard.body,
+    updatedAt: hazard.updatedAt,
+    cause: hazard.cause ?? null,
+    phenomenon: hazard.phenomenon ?? null,
+    hazardFactor: hazard.hazardFactor,
+    unsafeState: hazard.unsafeState,
+    unsafeAction: hazard.unsafeAction,
+    accidentType: hazard.accidentType,
+  });
 };
 
 const api = async <T,>(path: string, options?: RequestInit): Promise<T> => {
@@ -80,13 +129,25 @@ const api = async <T,>(path: string, options?: RequestInit): Promise<T> => {
       "KYTLab cannot reach the API. Check that the local services are running, then try again.",
     );
   }
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "Request failed");
-  return data;
+  const raw = await response.text();
+  let data: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      data = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      if (!response.ok) throw new Error("Something went wrong. Please try again.");
+      throw new Error("KYTLab received an invalid response. Please try again.");
+    }
+  }
+  if (!response.ok)
+    throw new Error(
+      typeof data.error === "string" ? data.error : "Something went wrong. Please try again.",
+    );
+  return data as T;
 };
 
 async function waitForSuggestion<T>(sessionId: string, suggestionId: string): Promise<T> {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     const state = await api<{ status: string; result: T | null; review?: T; error?: string }>(
       `/api/sessions/${sessionId}/ai/suggestions/${suggestionId}`,
     );
@@ -213,6 +274,7 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
   const [reviewing, setReviewing] = useState(false);
   const [panel, setPanel] = useState<"illustration" | "activities">("activities");
   const [showCall, setShowCall] = useState(false);
+  const [callRevision, setCallRevision] = useState<number | null>(null);
   const [showShare, setShowShare] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
@@ -223,6 +285,32 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const mutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const queuedMutationKeysRef = useRef(new Set<string>());
+  const evidenceReturnRef = useRef<HTMLElement | null>(null);
+  const teamCallRevisionRef = useRef(0);
+
+  useEffect(() => {
+    teamCallRevisionRef.current = session?.teamCallRevision ?? 0;
+  }, [session?.teamCallRevision]);
+
+  useEffect(() => {
+    if (
+      !showCall ||
+      callRevision === null ||
+      session?.workflowVersion !== 2 ||
+      (session.teamCallRevision ?? 0) === callRevision
+    )
+      return;
+    setShowCall(false);
+    setCallRevision(null);
+    setError("The team commitment changed. Start the CHECK! call again.");
+  }, [callRevision, session?.teamCallRevision, session?.workflowVersion, showCall]);
+
+  useEffect(() => {
+    if (panel === "activities" && evidenceReturnRef.current) {
+      evidenceReturnRef.current.focus();
+      evidenceReturnRef.current = null;
+    }
+  }, [panel]);
 
   const refresh = useCallback(async () => {
     try {
@@ -294,7 +382,10 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
       socket.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
-          if (message.type === "closing-call.started") setShowCall(true);
+          if (message.type === "closing-call.started") {
+            setCallRevision(teamCallRevisionRef.current);
+            setShowCall(true);
+          }
           const parsed = parseSessionEvent(message);
           if (parsed) {
             setSession((current) => (current ? reduceSessionEvent(current, parsed) : current));
@@ -410,13 +501,24 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
     );
 
   const facilitator = session.participants.find((p) => p.id === session.facilitatorId)!;
-  const currentRound = roundMeta[session.round];
+  const mode = session.mode ?? "standard";
+  const version = session.workflowVersion ?? 1;
+  const v2 = version === 2;
+  const daily = v2 && mode === "daily";
+  const content = getEnContent(mode, version);
+  const sequence = getWorkflowSequence(mode, version);
+  const currentRound = content.rounds[session.round];
   const readOnly = session.status !== "active" || session.viewer.role === "readonly";
   const canFacilitate = session.viewer.role === "facilitator";
+  const nextRound = v2
+    ? getNextWorkflowRound(session.round, mode, version)
+    : session.round < 4
+      ? ((session.round + 1) as Round)
+      : null;
   const nextGate =
-    session.round < 4
-      ? gateForRound(session, (session.round + 1) as Round)
-      : gateForCompletion(session);
+    nextRound !== null ? gateForRound(session, nextRound) : gateForCompletion(session);
+  const showFooterAi = !v2 && session.round !== 0 && session.round !== 2;
+  const feedback = v2 && session.round > 0 ? getDeterministicFeedback(session) : null;
 
   return (
     <div className="app-shell">
@@ -461,6 +563,11 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
                 </span>
                 <span>·</span>
                 <span>{session.teamName}</span>
+                {v2 && (
+                  <span className="mode-badge" title={content.modes[mode].description}>
+                    {content.modes[mode].title}
+                  </span>
+                )}
               </div>
               <h1>{session.title}</h1>
             </div>
@@ -544,32 +651,39 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
           </div>
         </section>
 
-        <section className="round-rail" aria-label="Training progress">
-          {[0, 1, 2, 3, 4].map((number) => {
-            const round = number as Round;
-            const meta = roundMeta[round];
+        <section
+          className="round-rail"
+          aria-label="Training progress"
+          style={{ gridTemplateColumns: `repeat(${sequence.length}, 1fr)` }}
+        >
+          {sequence.map((round, index) => {
+            const meta = content.rounds[round];
             const active = session.round === round;
-            const passed = session.round > round;
+            const currentIndex = sequence.indexOf(session.round);
+            const passed = currentIndex > index;
             const gate = gateForRound(session, round);
-            const disabled = readOnly || !canFacilitate || !gate.allowed;
+            const reachable = !v2 || passed || (round === nextRound && gate.allowed);
+            const disabled = readOnly || !canFacilitate || (v2 ? !reachable : !gate.allowed);
             return (
               <button
                 key={round}
                 className={`${active ? "active" : ""} ${passed ? "passed" : ""}`}
                 disabled={disabled}
                 title={
-                  !gate.allowed
-                    ? gate.reason
-                    : readOnly
-                      ? "Completed sessions are read-only."
-                      : undefined
+                  readOnly
+                    ? "Completed sessions are read-only."
+                    : !gate.allowed && (!v2 || round === nextRound)
+                      ? gate.reason
+                      : v2 && !reachable && !active
+                        ? "Complete the current training step before moving forward."
+                        : undefined
                 }
                 onClick={() => changeRound(round)}
-                aria-label={`${meta.eyebrow} ${meta.title}`}
+                aria-label={`${meta.eyebrow}: ${meta.title}`}
                 aria-current={active ? "step" : undefined}
               >
                 <span className="round-number">
-                  {passed ? <Check /> : round === 0 ? <ClipboardCheck /> : round}
+                  {passed ? <Check /> : round === 0 ? <ClipboardCheck /> : index}
                 </span>
                 <span>
                   <small>{meta.eyebrow}</small>
@@ -612,14 +726,16 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
                 {connection === "live" ? "Live collaboration" : "Connection unavailable"}
               </span>
             </div>
-            <button
-              onClick={() => {
-                setShowShare(true);
-                setShowMobileMenu(false);
-              }}
-            >
-              <Users /> Invite team
-            </button>
+            {session.shareToken && (
+              <button
+                onClick={() => {
+                  setShowShare(true);
+                  setShowMobileMenu(false);
+                }}
+              >
+                <Users /> Invite team
+              </button>
+            )}
             <button
               onClick={() => {
                 window.open(`/report/${session.id}`, "_blank");
@@ -676,41 +792,85 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
                 </span>
               </div>
             )}
-            {session.round === 0 && (
-              <PreparationRound session={session} mutate={mutate} canFacilitate={canFacilitate} />
-            )}
-            {session.round === 1 && <RoundOne session={session} mutate={mutate} />}
-            {session.round === 2 && (
-              <RoundTwo session={session} mutate={mutate} canFacilitate={canFacilitate} />
-            )}
-            {session.round === 3 && <RoundThree session={session} mutate={mutate} />}
-            {session.round === 4 && (
-              <RoundFour
+            {v2 && session.round > 0 && (
+              <MobileEvidenceStrip
                 session={session}
-                mutate={mutate}
-                canFacilitate={canFacilitate}
-                onStartCall={async () => {
-                  try {
-                    await api(`/api/sessions/${sessionId}/chant`, { method: "POST" });
-                    setShowCall(true);
-                    setError("");
-                  } catch (reason) {
-                    setError(
-                      reason instanceof Error ? reason.message : "Could not start the team call",
-                    );
-                  }
+                onViewImage={(trigger) => {
+                  evidenceReturnRef.current = trigger;
+                  setPanel("illustration");
                 }}
               />
             )}
+            {session.round === 0 && (
+              <PreparationRound session={session} mutate={mutate} canFacilitate={canFacilitate} />
+            )}
+            {session.round === 1 &&
+              (v2 ? (
+                <GuidedRoundOne session={session} mutate={mutate} daily={daily} />
+              ) : (
+                <RoundOne session={session} mutate={mutate} />
+              ))}
+            {session.round === 2 &&
+              (v2 ? (
+                <GuidedRoundTwo session={session} mutate={mutate} canFacilitate={canFacilitate} />
+              ) : (
+                <RoundTwo session={session} mutate={mutate} canFacilitate={canFacilitate} />
+              ))}
+            {session.round === 3 &&
+              (v2 ? (
+                <GuidedRoundThree session={session} mutate={mutate} daily={daily} />
+              ) : (
+                <RoundThree session={session} mutate={mutate} />
+              ))}
+            {session.round === 4 &&
+              (v2 ? (
+                <GuidedRoundFour
+                  session={session}
+                  mutate={mutate}
+                  canFacilitate={canFacilitate}
+                  daily={daily}
+                  onStartCall={async () => {
+                    try {
+                      await api(`/api/sessions/${sessionId}/chant`, { method: "POST" });
+                      setCallRevision(session.teamCallRevision ?? 0);
+                      setShowCall(true);
+                      setError("");
+                    } catch (reason) {
+                      setError(
+                        reason instanceof Error ? reason.message : "Could not start the team call",
+                      );
+                    }
+                  }}
+                />
+              ) : (
+                <RoundFour
+                  session={session}
+                  mutate={mutate}
+                  canFacilitate={canFacilitate}
+                  onStartCall={async () => {
+                    try {
+                      await api(`/api/sessions/${sessionId}/chant`, { method: "POST" });
+                      setCallRevision(session.teamCallRevision ?? 0);
+                      setShowCall(true);
+                      setError("");
+                    } catch (reason) {
+                      setError(
+                        reason instanceof Error ? reason.message : "Could not start the team call",
+                      );
+                    }
+                  }}
+                />
+              ))}
+            {feedback && <FeedbackPanel feedback={feedback} content={content} />}
             <div className="panel-footer">
               {!nextGate.allowed && (
-                <p className="gate-message">
-                  <AlertTriangle />
+                <p className="gate-message" role="status" aria-live="polite" aria-atomic="true">
+                  <AlertTriangle aria-hidden="true" />
                   {nextGate.reason}
                 </p>
               )}
               <div className="footer-actions">
-                {session.round !== 0 && session.round !== 2 && (
+                {showFooterAi && (
                   <button
                     className="button ai-button"
                     onClick={requestReview}
@@ -720,7 +880,7 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
                     {reviewing ? "Reviewing…" : "Improve with AI"}
                   </button>
                 )}
-                {session.round < 4 ? (
+                {nextRound !== null ? (
                   <button
                     className="button primary"
                     disabled={
@@ -729,14 +889,18 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
                     onClick={() =>
                       session.round === 0
                         ? mutate(`/api/sessions/${sessionId}/start`, { method: "POST" })
-                        : changeRound((session.round + 1) as Round)
+                        : changeRound(nextRound)
                     }
                   >
                     {pendingAction === "/api/session/round" ? <Loader2 className="spin" /> : null}
                     {canFacilitate
                       ? session.round === 0
-                        ? "Start Round 1"
-                        : `Continue to Round ${session.round + 1}`
+                        ? v2
+                          ? `Start: ${content.rounds[nextRound].title}`
+                          : "Start Round 1"
+                        : v2
+                          ? `Continue: ${content.rounds[nextRound].title}`
+                          : `Continue to Round ${session.round + 1}`
                       : "Waiting for facilitator"}
                   </button>
                 ) : (
@@ -790,8 +954,36 @@ export function SessionApp({ sessionId }: { sessionId: string }) {
           }
         />
       )}
-      {showCall && <TeamCallModal session={session} onClose={() => setShowCall(false)} />}
-      {showShare && <ShareModal session={session} onClose={() => setShowShare(false)} />}
+      {showCall && (
+        <TeamCallModal
+          session={session}
+          canFacilitate={canFacilitate}
+          onClose={() => {
+            setShowCall(false);
+            setCallRevision(null);
+          }}
+          onComplete={
+            v2
+              ? async () => {
+                  if (callRevision === null)
+                    throw new Error("The team commitment changed. Start the CHECK! call again.");
+                  await api(`/api/sessions/${sessionId}/team-call/complete`, {
+                    method: "POST",
+                    body: JSON.stringify({ revision: callRevision }),
+                  });
+                  await refresh();
+                }
+              : undefined
+          }
+        />
+      )}
+      {showShare && session.shareToken && (
+        <ShareModal
+          session={session}
+          shareToken={session.shareToken}
+          onClose={() => setShowShare(false)}
+        />
+      )}
       {showReport && <ReportModal session={session} onClose={() => setShowReport(false)} />}
     </div>
   );
@@ -887,39 +1079,37 @@ function PreparationRound({
         })}
       </div>
       {!canFacilitate && (
-        <p className="gate-message">
-          <Radio /> Waiting for the facilitator to complete preparation.
+        <p className="gate-message" role="status" aria-live="polite" aria-atomic="true">
+          <Radio aria-hidden="true" /> Waiting for the facilitator to complete preparation.
         </p>
       )}
       {canFacilitate && (!session.imageConfirmedAt || !allReady) && (
-        <p className="gate-message">
-          <AlertTriangle /> Confirm the illustration and every participant before starting Round 1.
+        <p className="gate-message" role="status" aria-live="polite" aria-atomic="true">
+          <AlertTriangle aria-hidden="true" /> Confirm the illustration and every participant before
+          starting Round 1.
         </p>
       )}
     </div>
   );
 }
 
-function ScenarioCard({
-  session,
-  mutate,
-}: {
-  session: SessionState;
-  mutate: (path: string, options?: RequestInit) => Promise<boolean>;
-}) {
+function ScenarioCard({ session, mutate }: { session: SessionState; mutate: Mutate }) {
   const [draftPoint, setDraftPoint] = useState<{ x: number; y: number } | null>(null);
   const [body, setBody] = useState("");
   const [detailsExpanded, setDetailsExpanded] = useState(true);
   const quickRef = useRef<HTMLFormElement>(null);
+  const v2 = (session.workflowVersion ?? 1) === 2;
+  const daily = v2 && session.mode === "daily";
   const closeQuickAdd = useCallback(() => {
     setDraftPoint(null);
     setBody("");
   }, []);
-  useDialogFocus(quickRef, closeQuickAdd, Boolean(draftPoint));
-  const editable =
+  useDialogFocus(quickRef, closeQuickAdd, Boolean(draftPoint) && !v2);
+  const canMoveMarkers =
     session.round === 1 && session.status === "active" && session.viewer.role !== "readonly";
+  const canPlaceMarker = canMoveMarkers && !(daily && session.hazards.length >= 1);
   const addAtPoint = (event: MouseEvent<HTMLDivElement>) => {
-    if (!editable) return;
+    if (!canPlaceMarker) return;
     const rect = event.currentTarget.getBoundingClientRect();
     setDraftPoint({
       x: (event.clientX - rect.left) / rect.width,
@@ -951,7 +1141,7 @@ function ScenarioCard({
           <h2>{session.scenario.title}</h2>
         </div>
         <span className="scenario-card-actions">
-          {editable && (
+          {canPlaceMarker && (
             <button className="button ghost" onClick={() => setDraftPoint({ x: 0.5, y: 0.5 })}>
               <MapPin /> Place center marker
             </button>
@@ -967,14 +1157,11 @@ function ScenarioCard({
         </span>
       </header>
       <section
-        className={`worksite ${editable ? "placeable" : ""}`}
+        className={`worksite ${canPlaceMarker ? "placeable" : ""}`}
         onClick={addAtPoint}
         aria-label="Worksite illustration and hazard markers"
       >
-        <img
-          src={session.scenario.imageUrl}
-          alt="Forklift with a raised load approaching a pedestrian in a warehouse aisle with an obstructed view."
-        />
+        <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
         {session.annotations.map((annotation, index) => {
           const hazards = session.hazards.filter((hazard) => hazard.annotationId === annotation.id);
           return (
@@ -987,14 +1174,16 @@ function ScenarioCard({
                 top: `${annotation.yRatio * 100}%`,
               }}
               aria-label={`Hazard marker ${index + 1}: ${hazards.map((hazard) => hazard.body).join("; ")}`}
-              title={editable ? "Drag this marker, or use the arrow keys to move it." : undefined}
+              title={
+                canMoveMarkers ? "Drag this marker, or use the arrow keys to move it." : undefined
+              }
               onClick={(event) => event.stopPropagation()}
               onPointerDown={(event) => {
-                if (editable) event.currentTarget.setPointerCapture(event.pointerId);
+                if (canMoveMarkers) event.currentTarget.setPointerCapture(event.pointerId);
               }}
               onPointerUp={(event) => {
                 event.stopPropagation();
-                if (!editable) return;
+                if (!canMoveMarkers) return;
                 const canvas = event.currentTarget.closest(".worksite")?.getBoundingClientRect();
                 if (!canvas) return;
                 mutate(`/api/annotations/${annotation.id}`, {
@@ -1007,7 +1196,7 @@ function ScenarioCard({
               }}
               onKeyDown={(event) => {
                 if (
-                  !editable ||
+                  !canMoveMarkers ||
                   !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
                 )
                   return;
@@ -1040,13 +1229,21 @@ function ScenarioCard({
             <Plus />
           </span>
         )}
-        {editable && !draftPoint && (
+        {canPlaceMarker && !draftPoint && (
           <span className="image-hint">
             <MapPin /> Click the image or use “Place center marker”
           </span>
         )}
       </section>
-      {draftPoint && (
+      {draftPoint && v2 && (
+        <HazardSentenceBuilder
+          session={session}
+          mutate={mutate}
+          markerPoint={draftPoint}
+          onClose={closeQuickAdd}
+        />
+      )}
+      {draftPoint && !v2 && (
         <>
           <div className="quick-add-scrim" />
           <form
@@ -1182,6 +1379,1254 @@ function EmptyState({ icon, title, body }: { icon: React.ReactNode; title: strin
       <span>{icon}</span>
       <h3>{title}</h3>
       <p>{body}</p>
+    </div>
+  );
+}
+
+type WorkflowContent = ReturnType<typeof getEnContent>;
+
+function MobileEvidenceStrip({
+  session,
+  onViewImage,
+}: {
+  session: SessionState;
+  onViewImage: (trigger: HTMLElement) => void;
+}) {
+  const focus = session.hazards.find((hazard) => hazard.isKey);
+  const markerState =
+    session.round === 1
+      ? `${session.annotations.length} marker${session.annotations.length === 1 ? "" : "s"} placed`
+      : focus
+        ? "Focus danger chosen"
+        : `${session.annotations.length} marker${session.annotations.length === 1 ? "" : "s"}`;
+  return (
+    <div className="evidence-strip">
+      <img src={session.scenario.imageUrl} alt="" aria-hidden="true" />
+      <span>
+        <b>{session.scenario.title}</b>
+        <small>{markerState}</small>
+      </span>
+      <button
+        type="button"
+        className="button ghost"
+        onClick={(event) => onViewImage(event.currentTarget)}
+      >
+        View full image
+      </button>
+    </div>
+  );
+}
+
+function FeedbackPanel({
+  feedback,
+  content,
+}: {
+  feedback: ReturnType<typeof getDeterministicFeedback>;
+  content: WorkflowContent;
+}) {
+  return (
+    <section className="feedback-panel" aria-label="Guided feedback">
+      {feedback.strengths.length > 0 && (
+        <div className="feedback-strengths">
+          <h3>{content.feedback.strengthsTitle}</h3>
+          <ul>
+            {feedback.strengths.map((strength) => (
+              <li key={strength}>
+                <CheckCircle2 aria-hidden="true" /> {strength}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="feedback-live" role="status" aria-live="polite" aria-atomic="true">
+        {feedback.nextDecision ? (
+          <div className="feedback-next">
+            <h3>
+              <ArrowRight aria-hidden="true" /> {content.feedback.nextDecisionTitle}
+            </h3>
+            <p>{feedback.nextDecision.message}</p>
+            {feedback.nextDecision.example && (
+              <p className="feedback-example">
+                Example: <em>{feedback.nextDecision.example}</em>
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="feedback-complete">
+            <ShieldCheck aria-hidden="true" />
+            <p>{content.feedback.completionNote}</p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function HazardSentenceBuilder({
+  session,
+  mutate,
+  hazard,
+  markerPoint,
+  onClose,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  hazard?: Hazard;
+  markerPoint?: { x: number; y: number } | null;
+  onClose: () => void;
+}) {
+  const [sentence, setSentence] = useState(hazard?.body ?? "");
+  const dialogRef = useRef<HTMLElement>(null);
+  useDialogFocus(dialogRef, onClose);
+  const linkedAnnotation = hazard?.annotationId
+    ? session.annotations.find((annotation) => annotation.id === hazard.annotationId)
+    : undefined;
+  const evidencePoint = markerPoint
+    ? markerPoint
+    : linkedAnnotation
+      ? { x: linkedAnnotation.xRatio, y: linkedAnnotation.yRatio }
+      : null;
+  const save = async () => {
+    const payload: Record<string, unknown> = {
+      body: sentence.trim(),
+    };
+    if (!hazard && markerPoint) {
+      payload.xRatio = markerPoint.x;
+      payload.yRatio = markerPoint.y;
+    }
+    const saved = hazard
+      ? await mutate(`/api/hazards/${hazard.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        })
+      : await mutate("/api/hazards", { method: "POST", body: JSON.stringify(payload) });
+    if (saved) onClose();
+  };
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <section
+        ref={dialogRef}
+        className="builder-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hazard-builder-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header>
+          <div>
+            <small>{markerPoint ? "At the selected marker" : "One clear sentence"}</small>
+            <h2 id="hazard-builder-title">{hazard ? "Edit danger" : "Add a danger"}</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close danger builder">
+            <X />
+          </button>
+        </header>
+        <div className="builder-evidence">
+          <div className="builder-evidence-visual">
+            <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
+            {evidencePoint && (
+              <i
+                className="builder-evidence-marker"
+                style={{ left: `${evidencePoint.x * 100}%`, top: `${evidencePoint.y * 100}%` }}
+                aria-hidden="true"
+              >
+                <MapPin />
+              </i>
+            )}
+          </div>
+          <span>
+            <b>{session.scenario.title}</b>
+            <small>{session.scenario.situation}</small>
+            {evidencePoint && (
+              <small className="builder-marker-description">
+                Selected marker: {Math.round(evidencePoint.x * 100)}% from the left and{" "}
+                {Math.round(evidencePoint.y * 100)}% from the top of the image.
+              </small>
+            )}
+          </span>
+        </div>
+        <div className="builder-step">
+          <label htmlFor="danger-sentence">Danger sentence</label>
+          <textarea
+            id="danger-sentence"
+            value={sentence}
+            onChange={(event) => setSentence(event.target.value)}
+            maxLength={1000}
+            autoFocus
+            placeholder="The blocked view could cause the forklift to strike a pedestrian."
+          />
+          <small>Say what creates the danger and what could happen.</small>
+        </div>
+        <footer>
+          <button className="button ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="button primary" disabled={!sentence.trim()} onClick={save}>
+            <PenLine /> Save danger
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function StructuredHazardCard({
+  hazard,
+  session,
+  mutate,
+  readOnly,
+  focusLabel,
+  managementActions = true,
+  footer,
+}: {
+  hazard: Hazard;
+  session: SessionState;
+  mutate: Mutate;
+  readOnly: boolean;
+  focusLabel?: string;
+  managementActions?: boolean;
+  footer?: ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [requestedSnapshot, setRequestedSnapshot] = useState<string | null>(null);
+  const [adviceError, setAdviceError] = useState("");
+  const [advice, setAdvice] = useState<{
+    result: HazardAdvice;
+    snapshot: string;
+    wording: string;
+    expectedUpdatedAt?: string;
+    expectedAnnotationUpdatedAt: string | null;
+  } | null>(null);
+  const author = session.participants.find((p) => p.id === hazard.authorId);
+  const linkedAnnotation = hazard.annotationId
+    ? session.annotations.find((annotation) => annotation.id === hazard.annotationId)
+    : undefined;
+  const markerIndex = hazard.annotationId
+    ? session.annotations.findIndex((annotation) => annotation.id === hazard.annotationId) + 1
+    : 0;
+  const complete = isCompleteStructuredHazard(hazard);
+  const currentSnapshot = hazardAdviceSnapshot(hazard, session);
+  const adviceStale = Boolean(advice && advice.snapshot !== currentSnapshot);
+  const requestStale = Boolean(
+    reviewing && requestedSnapshot && requestedSnapshot !== currentSnapshot,
+  );
+  const requestAdvice = async () => {
+    const snapshot = currentSnapshot;
+    setReviewing(true);
+    setRequestedSnapshot(snapshot);
+    setAdviceError("");
+    try {
+      if (advice?.result.suggestionId) {
+        await decideSuggestion(session.id, advice.result.suggestionId, "rejected");
+        setAdvice(null);
+      }
+      const queued = await api<{ suggestionId: string }>(
+        `/api/sessions/${session.id}/ai/hazards/${hazard.id}`,
+        { method: "POST" },
+      );
+      const result = await waitForSuggestion<HazardAdvice>(session.id, queued.suggestionId);
+      setAdvice({
+        result,
+        snapshot,
+        wording: result.improved_body,
+        expectedUpdatedAt: hazard.updatedAt,
+        expectedAnnotationUpdatedAt: linkedAnnotation?.updatedAt ?? null,
+      });
+    } catch (reason) {
+      setAdviceError(reason instanceof Error ? reason.message : "AI advice is unavailable.");
+    } finally {
+      setReviewing(false);
+      setRequestedSnapshot(null);
+    }
+  };
+  return (
+    <div className={`hazard-card structured ${hazard.isKey ? "is-key" : ""}`}>
+      <div className="hazard-top">
+        <span className="hazard-id">{markerIndex > 0 ? markerIndex : <AlertTriangle />}</span>
+        <p>{hazard.body}</p>
+      </div>
+      <div className="hazard-meta">
+        {author && (
+          <span>
+            <Avatar {...author} /> {author.name}
+          </span>
+        )}
+        {hazard.isKey && (
+          <span className="key-label">
+            <Target /> {focusLabel ?? "Focus danger"}
+          </span>
+        )}
+        {!complete && <span className="coverage-tag">Sentence incomplete</span>}
+      </div>
+      {(footer || !readOnly) && (
+        <div className="hazard-footer">
+          {footer}
+          {!readOnly && managementActions && (
+            <button
+              className="mini-action icon-labeled-action"
+              onClick={() => setEditing(true)}
+              aria-label="Edit danger"
+              title="Edit danger"
+            >
+              <PenLine aria-hidden="true" /> Edit
+            </button>
+          )}
+          {!readOnly && (
+            <details className="optional-ai hazard-advice">
+              <summary>
+                <Sparkles aria-hidden="true" /> AI advice
+              </summary>
+              <div>
+                <p>AI suggests. You decide.</p>
+                <button
+                  className="button ai-button"
+                  onClick={requestAdvice}
+                  disabled={reviewing}
+                  aria-label="Ask AI for advice"
+                >
+                  {reviewing ? <Loader2 className="spin" /> : <Sparkles />}
+                  {reviewing ? "Thinking…" : adviceStale ? "Refresh advice" : "Ask AI"}
+                </button>
+                {requestStale && (
+                  <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
+                    This danger changed while advice was being prepared. Request advice again before
+                    applying the result.
+                  </p>
+                )}
+                {adviceError && (
+                  <p className="advice-error" role="alert">
+                    {adviceError}
+                  </p>
+                )}
+                {advice && (
+                  <div className="advice-draft">
+                    <div className="advice-ready">
+                      <CheckCircle2 aria-hidden="true" /> Suggestion ready
+                    </div>
+                    <label className="advice-wording">
+                      Suggested sentence
+                      <textarea
+                        value={advice.wording}
+                        onChange={(event) =>
+                          setAdvice((current) =>
+                            current ? { ...current, wording: event.target.value } : current,
+                          )
+                        }
+                        maxLength={500}
+                        disabled={adviceStale}
+                      />
+                    </label>
+                    <details className="advice-reason">
+                      <summary>Why?</summary>
+                      <p>
+                        <b>{advice.result.praise}</b> {advice.result.assessment}
+                      </p>
+                    </details>
+                    {adviceStale && (
+                      <p
+                        className="advice-stale"
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                      >
+                        This advice is stale because the saved danger changed. Request fresh advice
+                        to continue.
+                      </p>
+                    )}
+                    <div className="advice-actions">
+                      <button
+                        className="button ghost"
+                        onClick={async () => {
+                          try {
+                            await decideSuggestion(
+                              session.id,
+                              advice.result.suggestionId,
+                              "rejected",
+                            );
+                            setAdvice(null);
+                            setAdviceError("");
+                          } catch (reason) {
+                            setAdviceError(
+                              reason instanceof Error
+                                ? reason.message
+                                : "Could not dismiss advice.",
+                            );
+                          }
+                        }}
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        className="button primary"
+                        disabled={adviceStale || !advice.wording.trim()}
+                        onClick={async () => {
+                          const saved = await mutate(`/api/hazards/${hazard.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({
+                              body: advice.wording.trim(),
+                              expectedUpdatedAt: advice.expectedUpdatedAt,
+                              expectedAnnotationUpdatedAt: advice.expectedAnnotationUpdatedAt,
+                            }),
+                          });
+                          if (!saved) return;
+                          try {
+                            await decideSuggestion(
+                              session.id,
+                              advice.result.suggestionId,
+                              "adopted",
+                            );
+                            setAdviceError("");
+                          } catch (reason) {
+                            setAdviceError(
+                              reason instanceof Error
+                                ? reason.message
+                                : "The danger was saved, but the advice decision was not recorded.",
+                            );
+                          } finally {
+                            setAdvice(null);
+                          }
+                        }}
+                      >
+                        <Check aria-hidden="true" /> Use sentence
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
+          {!readOnly && managementActions && (
+            <button
+              className="mini-action danger"
+              onClick={() => mutate(`/api/hazards/${hazard.id}`, { method: "DELETE" })}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      )}
+      {editing && (
+        <HazardSentenceBuilder
+          session={session}
+          mutate={mutate}
+          hazard={hazard}
+          onClose={() => setEditing(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function GuidedRoundOne({
+  session,
+  mutate,
+  daily,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  daily: boolean;
+}) {
+  const [building, setBuilding] = useState(false);
+  const readOnly = session.status !== "active" || session.viewer.role === "readonly";
+  const completeCount = session.hazards.filter(isCompleteStructuredHazard).length;
+  const atDailyLimit = daily && session.hazards.length >= 1;
+  return (
+    <div className="round-content">
+      <div className="section-header">
+        <div>
+          <h3>{daily ? "Today's danger" : "Dangers found"}</h3>
+          <span>
+            {daily
+              ? atDailyLimit
+                ? "One danger saved — that is all this practice needs."
+                : "Save exactly one complete danger sentence."
+              : `${completeCount} of 3 complete danger sentences`}
+          </span>
+        </div>
+        <span className="count-pill">{session.hazards.length}</span>
+      </div>
+      {session.hazards.length === 0 && (
+        <EmptyState
+          icon={<AlertTriangle />}
+          title={daily ? "No danger chosen yet" : "No dangers yet"}
+          body="Mark the illustration or write one sentence."
+        />
+      )}
+      <div className="card-list">
+        {session.hazards.map((hazard) => (
+          <StructuredHazardCard
+            key={hazard.id}
+            hazard={hazard}
+            session={session}
+            mutate={mutate}
+            readOnly={readOnly}
+            focusLabel={daily ? "Today's focus danger" : "Focus danger"}
+          />
+        ))}
+      </div>
+      {!readOnly && !atDailyLimit && (
+        <button className="text-button" onClick={() => setBuilding(true)}>
+          <PenLine /> Add a danger
+        </button>
+      )}
+      {building && (
+        <HazardSentenceBuilder
+          session={session}
+          mutate={mutate}
+          onClose={() => setBuilding(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function GuidedRoundTwo({
+  session,
+  mutate,
+  canFacilitate,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  canFacilitate: boolean;
+}) {
+  const currentUserVotes = session.hazards.filter((h) =>
+    h.voterIds.includes(session.viewer.id),
+  ).length;
+  const readOnly = session.status !== "active" || session.viewer.role === "readonly";
+  const focuses = session.hazards.filter((hazard) => hazard.isKey);
+  const setRisk = (hazard: Hazard, severity: number | null, likelihood: number | null) =>
+    mutate(`/api/hazards/${hazard.id}/risk`, {
+      method: "PATCH",
+      body: JSON.stringify({ severity, likelihood }),
+    });
+  return (
+    <div className="round-content">
+      <div className="vote-summary">
+        <span>
+          <Vote /> Votes remaining
+        </span>
+        <strong>
+          {3 - currentUserVotes} <small>/ 3</small>
+        </strong>
+      </div>
+      <div className="card-list">
+        {[...session.hazards]
+          .sort((a, b) => b.voterIds.length - a.voterIds.length)
+          .map((hazard) => {
+            const mine = hazard.voterIds.includes(session.viewer.id);
+            return (
+              <StructuredHazardCard
+                key={hazard.id}
+                hazard={hazard}
+                session={session}
+                mutate={mutate}
+                readOnly={readOnly}
+                managementActions={false}
+                footer={
+                  <>
+                    <button
+                      className={`vote-button ${mine ? "selected" : ""}`}
+                      disabled={readOnly || (!mine && currentUserVotes >= 3)}
+                      title={
+                        !mine && currentUserVotes >= 3
+                          ? "You have used all three votes."
+                          : undefined
+                      }
+                      onClick={() => mutate(`/api/hazards/${hazard.id}/vote`, { method: "POST" })}
+                    >
+                      <ThumbsUp /> {mine ? "Voted" : "Vote"}
+                      <b>{hazard.voterIds.length}</b>
+                    </button>
+                    <button
+                      className={`confirm-button ${hazard.isKey ? "selected" : ""}`}
+                      disabled={readOnly || !canFacilitate}
+                      title={
+                        !canFacilitate
+                          ? "Only the facilitator confirms the focus danger."
+                          : hazard.isKey
+                            ? "Remove this focus danger."
+                            : "Choose as one of up to two focus dangers."
+                      }
+                      onClick={() =>
+                        mutate(`/api/hazards/${hazard.id}/key`, {
+                          method: "PATCH",
+                          body: JSON.stringify({ isKey: !hazard.isKey }),
+                        })
+                      }
+                    >
+                      {hazard.isKey ? <CheckCircle2 /> : <Target />}
+                      {hazard.isKey ? "Focus" : "Choose focus"}
+                    </button>
+                  </>
+                }
+              />
+            );
+          })}
+      </div>
+      {focuses.map((focus) => {
+        const band = riskBand(focus.severity, focus.likelihood);
+        return (
+          <section className="risk-guided" aria-label="Rate the focus danger" key={focus.id}>
+            <h3>Rate: {focus.body}</h3>
+            {!focus.severity ? (
+              <div className="risk-question">
+                <p>If this happened, how severe could it be?</p>
+                <div className="risk-choices">
+                  {[
+                    { value: 1, label: "Minor", hint: "First aid at most" },
+                    { value: 2, label: "Moderate", hint: "Lost-time injury" },
+                    { value: 3, label: "Severe", hint: "Life-changing harm" },
+                  ].map((choice) => (
+                    <button
+                      key={choice.value}
+                      className="button secondary"
+                      disabled={readOnly || !canFacilitate}
+                      onClick={() => setRisk(focus, choice.value, focus.likelihood)}
+                    >
+                      <b>{choice.value}</b> {choice.label}
+                      <small>{choice.hint}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : !focus.likelihood ? (
+              <div className="risk-question">
+                <p>How likely is it to happen during this work?</p>
+                <div className="risk-choices">
+                  {[
+                    { value: 1, label: "Unlikely", hint: "Rare with normal care" },
+                    { value: 2, label: "Possible", hint: "Could happen this week" },
+                    { value: 3, label: "Likely", hint: "Could happen today" },
+                  ].map((choice) => (
+                    <button
+                      key={choice.value}
+                      className="button secondary"
+                      disabled={readOnly || !canFacilitate}
+                      onClick={() => setRisk(focus, focus.severity, choice.value)}
+                    >
+                      <b>{choice.value}</b> {choice.label}
+                      <small>{choice.hint}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="risk-question">
+                <p>
+                  Severity {focus.severity} × likelihood {focus.likelihood}
+                </p>
+                {band && (
+                  <span className={`risk-badge ${band.tone}`}>
+                    <b>{band.level}</b>
+                    {band.label}
+                  </span>
+                )}
+                {!readOnly && canFacilitate && (
+                  <button className="text-button" onClick={() => setRisk(focus, null, null)}>
+                    Rate again
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function PracticalActionBuilder({
+  session,
+  mutate,
+  hazardId,
+  measure,
+  onClose,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  hazardId: string;
+  measure?: Measure;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(measure?.title ?? "");
+  const dialogRef = useRef<HTMLElement>(null);
+  useDialogFocus(dialogRef, onClose);
+  const focusHazard = session.hazards.find((hazard) => hazard.id === hazardId);
+  const save = async () => {
+    const payload = { title: title.trim() };
+    const saved = measure
+      ? await mutate(`/api/measures/${measure.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        })
+      : await mutate("/api/measures", {
+          method: "POST",
+          body: JSON.stringify({ hazardId, ...payload }),
+        });
+    if (saved) onClose();
+  };
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <section
+        ref={dialogRef}
+        className="builder-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="action-builder-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header>
+          <div>
+            <small>One clear action</small>
+            <h2 id="action-builder-title">
+              {measure ? "Edit practical action" : "Add a practical action"}
+            </h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close action builder">
+            <X />
+          </button>
+        </header>
+        {focusHazard && (
+          <div className="builder-evidence">
+            <img src={session.scenario.imageUrl} alt="" aria-hidden="true" />
+            <span>
+              <b>Focus danger</b>
+              <small>{focusHazard.body}</small>
+            </span>
+          </div>
+        )}
+        <div className="builder-step">
+          <label htmlFor="practical-action">Practical action</label>
+          <textarea
+            id="practical-action"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            maxLength={500}
+            autoFocus
+            placeholder="Stop at the blind corner, sound the horn, and confirm the route is clear."
+          />
+          <small>Describe exactly what the team will do.</small>
+        </div>
+        <footer>
+          <button className="button ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="button primary" disabled={!title.trim()} onClick={save}>
+            <PenLine /> Save action
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function PracticalActionCard({
+  measure,
+  session,
+  mutate,
+  readOnly,
+  daily,
+}: {
+  measure: Measure;
+  session: SessionState;
+  mutate: Mutate;
+  readOnly: boolean;
+  daily: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [suggestion, setSuggestion] = useState<{
+    title: string;
+    detail: string;
+    reason: string;
+    suggestionId?: string;
+  } | null>(null);
+  const [adviceError, setAdviceError] = useState("");
+  const complete = isCompletePracticalAction(measure);
+  const askAi = async () => {
+    setBusy(true);
+    setAdviceError("");
+    try {
+      const queued = await api<{ suggestionId: string }>(
+        `/api/sessions/${session.id}/ai/measures/${measure.id}`,
+        { method: "POST" },
+      );
+      setSuggestion(await waitForSuggestion(session.id, queued.suggestionId));
+    } catch (reason) {
+      setAdviceError(reason instanceof Error ? reason.message : "AI advice is unavailable.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`measure-card ${measure.adopted ? "adopted" : ""}`}>
+      <div className="measure-icon">
+        <Layers3 />
+      </div>
+      <div className="measure-copy">
+        <span>{daily ? "Today's practical action" : "Practical action"}</span>
+        <p className="action-sentence">{measure.title}</p>
+        {!readOnly && (
+          <div className="item-actions">
+            <button onClick={() => setEditing(true)} aria-label="Edit practical action">
+              <PenLine aria-hidden="true" /> Edit
+            </button>
+            <button onClick={askAi} disabled={busy} aria-label="Ask AI about practical action">
+              {busy ? <Loader2 className="spin" /> : <Sparkles />}{" "}
+              {busy ? "Thinking…" : "AI advice"}
+            </button>
+            <button
+              className="danger"
+              onClick={() => mutate(`/api/measures/${measure.id}`, { method: "DELETE" })}
+            >
+              Delete
+            </button>
+          </div>
+        )}
+        {adviceError && (
+          <p className="advice-error" role="alert">
+            {adviceError}
+          </p>
+        )}
+        {suggestion && (
+          <div className="compact-ai-suggestion">
+            <p>{suggestion.reason}</p>
+            <button
+              className="button primary"
+              onClick={async () => {
+                const saved = await mutate(`/api/measures/${measure.id}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ title: suggestion.title }),
+                });
+                if (!saved) return;
+                await decideSuggestion(session.id, suggestion.suggestionId, "adopted");
+                setSuggestion(null);
+              }}
+            >
+              <Check /> Use suggestion
+            </button>
+            <button
+              className="button ghost"
+              onClick={async () => {
+                await decideSuggestion(session.id, suggestion.suggestionId, "rejected");
+                setSuggestion(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </div>
+      {daily ? (
+        <span className="adopt-button selected static">
+          <Check aria-hidden="true" />
+          Adopted
+        </span>
+      ) : (
+        <button
+          className={`adopt-button ${measure.adopted ? "selected" : ""}`}
+          disabled={readOnly || !complete}
+          title={!complete ? "Write the practical action first." : undefined}
+          onClick={() => mutate(`/api/measures/${measure.id}/adopt`, { method: "PATCH" })}
+        >
+          {measure.adopted ? <Check /> : <Plus />}
+          {measure.adopted ? "Priority" : "Make priority"}
+        </button>
+      )}
+      {editing && (
+        <PracticalActionBuilder
+          session={session}
+          mutate={mutate}
+          hazardId={measure.hazardId}
+          measure={measure}
+          onClose={() => setEditing(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function GuidedRoundThree({
+  session,
+  mutate,
+  daily,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  daily: boolean;
+}) {
+  const [buildingFor, setBuildingFor] = useState<string | null>(null);
+  const readOnly = session.status !== "active" || session.viewer.role === "readonly";
+  const focuses = session.hazards.filter((hazard) => hazard.isKey);
+  const atDailyLimit = daily && session.measures.length >= 1;
+  return (
+    <div className="round-content">
+      {!focuses.length && (
+        <EmptyState
+          icon={<Target />}
+          title="No focus danger yet"
+          body={daily ? "Save today's danger first." : "Choose one or two focus dangers first."}
+        />
+      )}
+      {focuses.map((focus) => {
+        const actions = session.measures.filter((measure) => measure.hazardId === focus.id);
+        const adopted = actions.some(
+          (measure) => measure.adopted && isCompletePracticalAction(measure),
+        );
+        return (
+          <section className="focus-action-group" key={focus.id}>
+            <div className="key-hazard-summary">
+              <span>
+                <Target aria-hidden="true" />
+              </span>
+              <div>
+                <small>{daily ? "Today's focus danger" : "Focus danger"}</small>
+                <p>{focus.body}</p>
+              </div>
+            </div>
+            <div className="section-header">
+              <div>
+                <h3>Practical actions</h3>
+                <span>{adopted ? "Priority chosen" : "Add an action, then make it priority"}</span>
+              </div>
+              <span className="count-pill">{actions.length}</span>
+            </div>
+            <div className="measure-list">
+              {actions.map((measure) => (
+                <PracticalActionCard
+                  key={measure.id}
+                  measure={measure}
+                  session={session}
+                  mutate={mutate}
+                  readOnly={readOnly}
+                  daily={daily}
+                />
+              ))}
+            </div>
+            {!readOnly && (!daily || !atDailyLimit) && (
+              <button className="text-button" onClick={() => setBuildingFor(focus.id)}>
+                <PenLine /> Add action
+              </button>
+            )}
+            {buildingFor === focus.id && (
+              <PracticalActionBuilder
+                session={session}
+                mutate={mutate}
+                hazardId={focus.id}
+                onClose={() => setBuildingFor(null)}
+              />
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function GuidedRoundFour({
+  session,
+  mutate,
+  canFacilitate,
+  daily,
+  onStartCall,
+}: {
+  session: SessionState;
+  mutate: Mutate;
+  canFacilitate: boolean;
+  daily: boolean;
+  onStartCall: () => void;
+}) {
+  const readOnly = session.status !== "active" || session.viewer.role === "readonly";
+  const focusIds = new Set(
+    session.hazards.filter((hazard) => hazard.isKey).map((hazard) => hazard.id),
+  );
+  const adopted = session.measures.filter(
+    (measure) =>
+      focusIds.has(measure.hazardId) && measure.adopted && isCompletePracticalAction(measure),
+  );
+  const goal = session.goals.find((item) => item.primary) ?? session.goals[0];
+  const [measureId, setMeasureId] = useState(goal?.measureId ?? adopted[0]?.id ?? "");
+  const [body, setBody] = useState(goal?.body ?? "");
+  const [callout, setCallout] = useState(goal?.callout ?? "");
+  const [editingCall, setEditingCall] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [aiCandidate, setAiCandidate] = useState<{
+    body: string;
+    callout: string;
+    suggestionId?: string;
+  } | null>(null);
+  const chosen =
+    session.measures.find((measure) => measure.id === (measureId || goal?.measureId)) ?? adopted[0];
+  const commitment = chosen
+    ? buildCommitmentText({
+        owner: chosen.owner ?? "",
+        title: chosen.title,
+        timing: chosen.timing ?? "",
+        verification: chosen.verification ?? "",
+      })
+    : "";
+  const selectedBody = body.trim() || commitment;
+  const normalizedCall = normalizeCheckCall(callout);
+  const suggestCommitment = async () => {
+    setSuggesting(true);
+    setSuggestionError("");
+    try {
+      if (aiCandidate?.suggestionId) {
+        await decideSuggestion(session.id, aiCandidate.suggestionId, "rejected");
+        setAiCandidate(null);
+      }
+      const queued = await api<{ suggestionId: string }>(`/api/sessions/${session.id}/ai/review`, {
+        method: "POST",
+      });
+      const result = await waitForSuggestion<Review>(session.id, queued.suggestionId);
+      const suggestedGoal = result.suggestions.find(
+        (item) => item.title === "Suggested goal",
+      )?.reason;
+      const suggestedCall = result.suggestions.find(
+        (item) => item.title === "Suggested callout",
+      )?.reason;
+      if (!suggestedGoal || !suggestedCall)
+        throw new Error("AI did not return a usable commitment.");
+      setAiCandidate({
+        body: suggestedGoal,
+        callout: normalizeCheckCall(suggestedCall),
+        suggestionId: result.suggestionId,
+      });
+    } catch (reason) {
+      setSuggestionError(
+        reason instanceof Error ? reason.message : "AI suggestions are unavailable.",
+      );
+    } finally {
+      setSuggesting(false);
+    }
+  };
+  const saveGoal = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!chosen || !selectedBody || !normalizedCall) return;
+    const payload = JSON.stringify({
+      measureId: chosen.id,
+      body: selectedBody,
+      callout: normalizedCall,
+    });
+    const saved = goal
+      ? await mutate(`/api/goals/${goal.id}`, { method: "PATCH", body: payload })
+      : await mutate("/api/goals", { method: "POST", body: payload });
+    if (saved) {
+      if (
+        aiCandidate?.suggestionId &&
+        selectedBody === aiCandidate.body &&
+        normalizedCall === aiCandidate.callout
+      )
+        await decideSuggestion(session.id, aiCandidate.suggestionId, "adopted");
+      setAiCandidate(null);
+      setEditingCall(false);
+    }
+  };
+  const showForm = !readOnly && (!goal || editingCall);
+  return (
+    <div className="round-content">
+      {!adopted.length && (
+        <EmptyState
+          icon={<Layers3 />}
+          title="No priority action yet"
+          body={
+            daily
+              ? "Save one complete practical action in the previous step first."
+              : "Choose one complete practical action as the priority in the previous step first."
+          }
+        />
+      )}
+      {goal && !editingCall && (
+        <div className="goal-card">
+          <div className="goal-top">
+            <span>
+              <Flag />
+            </span>
+            <div>
+              <small>Team commitment</small>
+              <h3>{goal.body}</h3>
+            </div>
+          </div>
+          {chosen && (
+            <div className="linked-control">
+              <CheckCircle2 />
+              <span>
+                <small>{daily ? "Today's practical action" : "Priority action"}</small>
+                {chosen.title}
+              </span>
+            </div>
+          )}
+          <div className="callout">
+            <Target />
+            <div>
+              <small>Point and say together</small>
+              <strong>{goal.callout}</strong>
+            </div>
+          </div>
+          {!readOnly && (
+            <div className="goal-actions">
+              <button
+                onClick={() => {
+                  setCallout(goal.callout);
+                  setBody(goal.body);
+                  setMeasureId(goal.measureId ?? adopted[0]?.id ?? "");
+                  setEditingCall(true);
+                }}
+              >
+                Edit
+              </button>
+              {!daily && (
+                <button
+                  className="danger"
+                  onClick={() => mutate(`/api/goals/${goal.id}`, { method: "DELETE" })}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {showForm && adopted.length > 0 && (
+        <form className="goal-form" onSubmit={saveGoal}>
+          {!daily && adopted.length > 1 && (
+            <fieldset className="measure-choice">
+              <legend>Which action is the team's priority?</legend>
+              {adopted.map((measure) => (
+                <label key={measure.id}>
+                  <input
+                    type="radio"
+                    name="priority-action"
+                    checked={(measureId || goal?.measureId) === measure.id}
+                    onChange={() => setMeasureId(measure.id)}
+                  />
+                  <span>{measure.title}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          <div className="commitment-preview">
+            <small>Team commitment</small>
+            <textarea
+              aria-label="Team commitment"
+              value={selectedBody}
+              onChange={(event) => setBody(event.target.value)}
+              maxLength={1000}
+            />
+          </div>
+          <div className="ai-choice-panel">
+            <button
+              type="button"
+              className="button ai-button"
+              onClick={suggestCommitment}
+              disabled={suggesting}
+              aria-label="Suggest a team commitment with AI"
+            >
+              {suggesting ? <Loader2 className="spin" /> : <Sparkles />}
+              {suggesting ? "Thinking…" : "Suggest with AI"}
+            </button>
+            {suggestionError && (
+              <p className="advice-error" role="alert">
+                {suggestionError}
+              </p>
+            )}
+            {aiCandidate && (
+              <div className="ai-candidate-wrap">
+                <button
+                  type="button"
+                  className="ai-candidate"
+                  onClick={() => {
+                    setBody(aiCandidate.body);
+                    setCallout(aiCandidate.callout);
+                  }}
+                >
+                  <Sparkles aria-hidden="true" />
+                  <span>
+                    <b>{aiCandidate.body}</b>
+                    <small>{aiCandidate.callout}</small>
+                  </span>
+                  <span>Use</span>
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={async () => {
+                    await decideSuggestion(session.id, aiCandidate.suggestionId, "rejected");
+                    setAiCandidate(null);
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
+          <label htmlFor="check-call">
+            Point-and-say phrase
+            <input
+              id="check-call"
+              value={callout}
+              onChange={(event) => setCallout(event.target.value)}
+              maxLength={300}
+              placeholder="Travel route clear"
+            />
+          </label>
+          <p className="call-preview" aria-live="polite">
+            {normalizedCall ? (
+              <>
+                The team will call: <strong>{normalizedCall}</strong>
+              </>
+            ) : (
+              "Name something the team can point at and check. CHECK! is added for you."
+            )}
+          </p>
+          <div>
+            {goal && (
+              <button type="button" className="button ghost" onClick={() => setEditingCall(false)}>
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              className="button primary"
+              disabled={!chosen || !selectedBody || !normalizedCall}
+            >
+              <Check /> Save team commitment
+            </button>
+          </div>
+        </form>
+      )}
+      {goal && (
+        <div className="team-call-card">
+          <div>
+            <span>
+              <Radio />
+            </span>
+            <div>
+              <h3>
+                {session.teamCallCompletedAt ? "Team call complete" : "Ready for the team call?"}
+              </h3>
+              <p>
+                {session.teamCallCompletedAt
+                  ? "The three-repeat call and understanding check are recorded."
+                  : "Read the commitment together, repeat the point-and-say phrase three times, then confirm understanding."}
+              </p>
+            </div>
+          </div>
+          {session.teamCallCompletedAt ? (
+            <span className="count-pill">
+              <CheckCircle2 aria-hidden="true" /> Done
+            </span>
+          ) : canFacilitate ? (
+            <button className="button call-button allow-readonly" onClick={onStartCall}>
+              <Users /> Start the team call
+            </button>
+          ) : (
+            <span className="count-pill">Facilitator starts the call</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1382,26 +2827,60 @@ function HazardActions({
   const [editing, setEditing] = useState(false);
   const [body, setBody] = useState(hazard.body);
   const [reviewing, setReviewing] = useState(false);
-  const [suggestion, setSuggestion] = useState<{
-    improved_body: string;
-    improved_hazard_factor: string;
-    unsafe_state: string;
-    unsafe_act: string;
-    accident_type: string;
-    praise: string;
-    assessment: string;
-    suggestionId?: string;
-  } | null>(null);
+  const [requestedSnapshot, setRequestedSnapshot] = useState<string | null>(null);
+  const [adviceError, setAdviceError] = useState("");
+  const [suggestion, setSuggestion] = useState<
+    | (HazardAdvice & {
+        snapshot: string;
+        draftBody: string;
+        draftHazardFactor: string;
+        draftUnsafeState: string;
+        draftUnsafeAction: string;
+        draftAccidentType: string;
+        expectedUpdatedAt?: string;
+        expectedAnnotationUpdatedAt: string | null;
+      })
+    | null
+  >(null);
+  const linkedAnnotation = hazard.annotationId
+    ? session.annotations.find((annotation) => annotation.id === hazard.annotationId)
+    : undefined;
+  const currentSnapshot = hazardAdviceSnapshot(hazard, session);
+  const suggestionStale = Boolean(suggestion && suggestion.snapshot !== currentSnapshot);
+  const requestStale = Boolean(
+    reviewing && requestedSnapshot && requestedSnapshot !== currentSnapshot,
+  );
   const review = async () => {
+    const snapshot = currentSnapshot;
     setReviewing(true);
+    setRequestedSnapshot(snapshot);
+    setAdviceError("");
     try {
+      if (suggestion?.suggestionId) {
+        await decideSuggestion(session.id, suggestion.suggestionId, "rejected");
+        setSuggestion(null);
+      }
       const queued = await api<{ suggestionId: string }>(
         `/api/sessions/${session.id}/ai/hazards/${hazard.id}`,
         { method: "POST" },
       );
-      setSuggestion(await waitForSuggestion(session.id, queued.suggestionId));
+      const result = await waitForSuggestion<HazardAdvice>(session.id, queued.suggestionId);
+      setSuggestion({
+        ...result,
+        snapshot,
+        draftBody: result.improved_body,
+        draftHazardFactor: result.improved_hazard_factor,
+        draftUnsafeState: result.unsafe_state,
+        draftUnsafeAction: result.unsafe_act,
+        draftAccidentType: result.accident_type,
+        expectedUpdatedAt: hazard.updatedAt,
+        expectedAnnotationUpdatedAt: linkedAnnotation?.updatedAt ?? null,
+      });
+    } catch (reason) {
+      setAdviceError(reason instanceof Error ? reason.message : "AI advice is unavailable.");
     } finally {
       setReviewing(false);
+      setRequestedSnapshot(null);
     }
   };
   if (editing)
@@ -1442,7 +2921,12 @@ function HazardActions({
         Edit
       </button>
       <button className="mini-action" onClick={review} disabled={reviewing}>
-        {reviewing ? <Loader2 className="spin" /> : <Sparkles />} Review with AI
+        {reviewing ? <Loader2 className="spin" /> : <Sparkles />}{" "}
+        {reviewing
+          ? "Preparing advice…"
+          : suggestionStale
+            ? "Request fresh AI advice"
+            : "Review with AI"}
       </button>
       <button
         className="mini-action danger"
@@ -1453,40 +2937,127 @@ function HazardActions({
       {suggestion && (
         <div className="inline-suggestion">
           <small>Suggested rewrite</small>
-          <blockquote>{suggestion.improved_body}</blockquote>
+          {suggestionStale && (
+            <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
+              This advice is stale because the saved danger changed. Request fresh advice before
+              applying it.
+            </p>
+          )}
+          <label>
+            Danger wording
+            <textarea
+              value={suggestion.draftBody}
+              onChange={(event) =>
+                setSuggestion((current) =>
+                  current ? { ...current, draftBody: event.target.value } : current,
+                )
+              }
+              disabled={suggestionStale}
+            />
+          </label>
           <details>
-            <summary>Why this is clearer</summary>
+            <summary>Review details and structured fields</summary>
             <p>
               <b>{suggestion.praise}</b> {suggestion.assessment}
             </p>
+            <div className="advice-fields">
+              <label>
+                Hazard factor
+                <input
+                  value={suggestion.draftHazardFactor}
+                  onChange={(event) =>
+                    setSuggestion((current) =>
+                      current ? { ...current, draftHazardFactor: event.target.value } : current,
+                    )
+                  }
+                  disabled={suggestionStale}
+                />
+              </label>
+              <label>
+                Unsafe state
+                <input
+                  value={suggestion.draftUnsafeState}
+                  onChange={(event) =>
+                    setSuggestion((current) =>
+                      current ? { ...current, draftUnsafeState: event.target.value } : current,
+                    )
+                  }
+                  disabled={suggestionStale}
+                />
+              </label>
+              <label>
+                Unsafe action or exposure
+                <input
+                  value={suggestion.draftUnsafeAction}
+                  onChange={(event) =>
+                    setSuggestion((current) =>
+                      current ? { ...current, draftUnsafeAction: event.target.value } : current,
+                    )
+                  }
+                  disabled={suggestionStale}
+                />
+              </label>
+              <label>
+                Incident type
+                <input
+                  value={suggestion.draftAccidentType}
+                  onChange={(event) =>
+                    setSuggestion((current) =>
+                      current ? { ...current, draftAccidentType: event.target.value } : current,
+                    )
+                  }
+                  disabled={suggestionStale}
+                />
+              </label>
+            </div>
           </details>
           <div>
             <button
               className="button ghost"
               onClick={async () => {
-                await decideSuggestion(session.id, suggestion.suggestionId, "rejected");
-                setSuggestion(null);
+                try {
+                  await decideSuggestion(session.id, suggestion.suggestionId, "rejected");
+                  setSuggestion(null);
+                  setAdviceError("");
+                } catch (reason) {
+                  setAdviceError(
+                    reason instanceof Error ? reason.message : "Could not dismiss advice.",
+                  );
+                }
               }}
             >
               Dismiss
             </button>
             <button
               className="button primary"
+              disabled={suggestionStale || !suggestion.draftBody.trim()}
               onClick={async () => {
                 if (
                   await mutate(`/api/hazards/${hazard.id}`, {
                     method: "PATCH",
                     body: JSON.stringify({
-                      body: suggestion.improved_body,
-                      hazardFactor: suggestion.improved_hazard_factor,
-                      unsafeState: suggestion.unsafe_state,
-                      unsafeAction: suggestion.unsafe_act,
-                      accidentType: suggestion.accident_type,
+                      body: suggestion.draftBody.trim(),
+                      hazardFactor: suggestion.draftHazardFactor.trim(),
+                      unsafeState: suggestion.draftUnsafeState.trim(),
+                      unsafeAction: suggestion.draftUnsafeAction.trim(),
+                      accidentType: suggestion.draftAccidentType.trim(),
+                      expectedUpdatedAt: suggestion.expectedUpdatedAt,
+                      expectedAnnotationUpdatedAt: suggestion.expectedAnnotationUpdatedAt,
                     }),
                   })
                 ) {
-                  await decideSuggestion(session.id, suggestion.suggestionId, "adopted");
-                  setSuggestion(null);
+                  try {
+                    await decideSuggestion(session.id, suggestion.suggestionId, "adopted");
+                    setAdviceError("");
+                  } catch (reason) {
+                    setAdviceError(
+                      reason instanceof Error
+                        ? reason.message
+                        : "The danger was saved, but the advice decision was not recorded.",
+                    );
+                  } finally {
+                    setSuggestion(null);
+                  }
                 }
               }}
             >
@@ -1494,6 +3065,17 @@ function HazardActions({
             </button>
           </div>
         </div>
+      )}
+      {requestStale && (
+        <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
+          This danger changed while advice was being prepared. Request advice again before applying
+          the result.
+        </p>
+      )}
+      {adviceError && (
+        <p className="advice-error" role="alert">
+          {adviceError}
+        </p>
       )}
     </>
   );
@@ -2429,29 +4011,90 @@ function AiReviewModal({
   );
 }
 
-function TeamCallModal({ session, onClose }: { session: SessionState; onClose: () => void }) {
+function TeamCallModal({
+  session,
+  canFacilitate,
+  onClose,
+  onComplete,
+}: {
+  session: SessionState;
+  canFacilitate: boolean;
+  onClose: () => void;
+  onComplete?: () => Promise<void>;
+}) {
   const [step, setStep] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [callError, setCallError] = useState("");
   const dialogRef = useRef<HTMLElement>(null);
   useDialogFocus(dialogRef, onClose);
   const goal = session.goals.find((item) => item.primary) ?? session.goals[0];
-  const steps = [
-    {
-      eyebrow: "Team action goal",
-      title: goal?.body ?? "Confirm the team's primary action goal.",
-      instruction: "Read the goal aloud together and finish with CHECK!",
-    },
-    {
-      eyebrow: "Pointing and calling",
-      title: goal?.callout ?? "Visible condition — CHECK!",
-      instruction: "Point at the item and repeat the call three times together.",
-    },
-    {
-      eyebrow: "Close",
-      title: "Work safely, zero incidents — CHECK!",
-      instruction: "Confirm that everyone understands the control before work begins.",
-    },
-  ];
+  const callout = goal?.callout || "Visible condition — CHECK!";
+  const steps = onComplete
+    ? [
+        {
+          eyebrow: "Team commitment",
+          title: goal?.body ?? "Confirm the team commitment.",
+          instruction: "Read the team commitment aloud together.",
+        },
+        {
+          eyebrow: "Repeat 1 of 3",
+          title: callout,
+          instruction: "Point at the item and say the phrase together. First repeat.",
+        },
+        {
+          eyebrow: "Repeat 2 of 3",
+          title: callout,
+          instruction: "Point and say the phrase together again. Second repeat.",
+        },
+        {
+          eyebrow: "Repeat 3 of 3",
+          title: callout,
+          instruction: "Point and say the phrase together one more time. Third repeat.",
+        },
+        {
+          eyebrow: "Understanding check",
+          title: "Does everyone understand what we will do, check, and say?",
+          instruction: canFacilitate
+            ? "Confirm each person's verbal yes, then record the team call as complete."
+            : "Give a clear verbal yes. The facilitator records the completion.",
+        },
+      ]
+    : [
+        {
+          eyebrow: "Team action goal",
+          title: goal?.body ?? "Confirm the team's primary action goal.",
+          instruction: "Read the goal aloud together and finish with CHECK!",
+        },
+        {
+          eyebrow: "Pointing and calling",
+          title: goal?.callout ?? "Visible condition — CHECK!",
+          instruction: "Point at the item and repeat the call three times together.",
+        },
+        {
+          eyebrow: "Close",
+          title: "Work safely, zero incidents — CHECK!",
+          instruction: "Confirm that everyone understands the control before work begins.",
+        },
+      ];
   const current = steps[step];
+  const finish = async () => {
+    if (!onComplete) {
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setCallError("");
+    try {
+      await onComplete();
+      onClose();
+    } catch (reason) {
+      setCallError(
+        reason instanceof Error ? reason.message : "Could not record the team call completion.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="modal-backdrop team-call-backdrop" role="presentation">
       <section
@@ -2475,7 +4118,10 @@ function TeamCallModal({ session, onClose }: { session: SessionState; onClose: (
             <X />
           </button>
         </header>
-        <div className="call-progress">
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {current.eyebrow}. Step {step + 1} of {steps.length}.
+        </p>
+        <div className="call-progress" aria-hidden="true">
           {steps.map((item, index) => (
             <i key={item.eyebrow} className={index <= step ? "active" : ""} />
           ))}
@@ -2485,6 +4131,11 @@ function TeamCallModal({ session, onClose }: { session: SessionState; onClose: (
           <blockquote>{current.title}</blockquote>
           <p>{current.instruction}</p>
         </div>
+        {callError && (
+          <p className="call-error" role="alert">
+            <AlertTriangle /> {callError}
+          </p>
+        )}
         <footer>
           <button className="button ghost" disabled={step === 0} onClick={() => setStep(step - 1)}>
             Back
@@ -2493,6 +4144,16 @@ function TeamCallModal({ session, onClose }: { session: SessionState; onClose: (
             <button className="button call-button" onClick={() => setStep(step + 1)}>
               Call complete · Next
             </button>
+          ) : onComplete ? (
+            canFacilitate ? (
+              <button className="button call-button" disabled={busy} onClick={finish}>
+                {busy ? <Loader2 className="spin" /> : <CheckCircle2 />} Confirm team call complete
+              </button>
+            ) : (
+              <button className="button call-button" onClick={onClose}>
+                <CheckCircle2 /> Close (facilitator confirms)
+              </button>
+            )
           ) : (
             <button className="button call-button" onClick={onClose}>
               <CheckCircle2 /> Finish team call
@@ -2504,12 +4165,20 @@ function TeamCallModal({ session, onClose }: { session: SessionState; onClose: (
   );
 }
 
-function ShareModal({ session, onClose }: { session: SessionState; onClose: () => void }) {
+function ShareModal({
+  session,
+  shareToken,
+  onClose,
+}: {
+  session: SessionState;
+  shareToken: string;
+  onClose: () => void;
+}) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const dialogRef = useRef<HTMLElement>(null);
   useDialogFocus(dialogRef, onClose);
-  const shareUrl = `${location.origin}/sessions/${session.id}?t=${session.shareToken ?? ""}`;
+  const shareUrl = `${location.origin}/sessions/${session.id}?t=${shareToken}`;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -2627,7 +4296,7 @@ function ReportModal({ session, onClose }: { session: SessionState; onClose: () 
                 </div>
               </dl>
             </div>
-            <img src={session.scenario.imageUrl} alt="Worksite scenario" />
+            <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
           </section>
           <section>
             <h2>
