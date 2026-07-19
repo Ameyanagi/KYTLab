@@ -13,6 +13,7 @@ import {
   reviewHazard,
   reviewRound,
   suggestCallouts,
+  suggestCommitments,
 } from "./openai";
 import { prisma } from "./prisma";
 import { publishSession } from "./realtime";
@@ -24,6 +25,7 @@ type SuggestionType =
   | "measure_rewrite"
   | "goal_rewrite"
   | "callout_candidates"
+  | "commitment_candidates"
   | "session_review";
 export type EnqueueInput = {
   sessionId: string;
@@ -210,6 +212,10 @@ async function runSuggestion(suggestion: AiSuggestion) {
     }
     case "callout_candidates": {
       const result = await suggestCallouts(input.context);
+      return { result: result.result, meta: result.meta };
+    }
+    case "commitment_candidates": {
+      const result = await suggestCommitments(input.context);
       return { result: result.result, meta: result.meta };
     }
     case "session_review": {

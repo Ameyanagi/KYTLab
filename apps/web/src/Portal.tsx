@@ -22,6 +22,8 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
+  Eye,
+  EyeOff,
   FileText,
   Image,
   ImagePlus,
@@ -41,6 +43,17 @@ import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useSt
 import { SessionApp, useDialogFocus } from "./App";
 
 type User = { id: string; name: string; email: string };
+type TeamRoster = {
+  id: string;
+  name: string;
+  viewerRole: "owner" | "member";
+  members: Array<{
+    id: string;
+    name: string;
+    role: "owner" | "member";
+    isViewer: boolean;
+  }>;
+};
 type Task = {
   id: string;
   title: string;
@@ -70,6 +83,9 @@ type Task = {
   }>;
 };
 type LibraryScenario = Task & { industry: string; modelAnswers: unknown };
+
+const countLabel = (count: number, singular: string, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
 
 const fallbackTemplates: LibraryScenario[] = [
   {
@@ -160,10 +176,11 @@ const legacyReportControlLabels: typeof controlLabels = {
 
 const aiSuggestionLabels: Record<string, string> = {
   round_review: "Step review",
-  hazard_review: "Danger wording advice",
-  measure_rewrite: "Practical action rewrite",
-  goal_rewrite: "Team commitment rewrite",
-  callout_candidates: "CHECK! call suggestions",
+  hazard_review: "Hazard statement check",
+  measure_rewrite: "Control action check",
+  goal_rewrite: "Action goal check",
+  commitment_candidates: "Team commitment suggestions",
+  callout_candidates: "Point-and-call suggestions",
   session_review: "Completed session review",
 };
 
@@ -351,6 +368,16 @@ function ScenarioTutorial({
   useEffect(() => {
     if (open) setStep(0);
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const background = Array.from(
+      document.querySelectorAll<HTMLElement>(".portal-page > header, .portal-page > main"),
+    );
+    for (const element of background) element.inert = true;
+    return () => {
+      for (const element of background) element.inert = false;
+    };
+  }, [open]);
   if (!open) return null;
   const current = tutorialSteps[step];
   return (
@@ -422,21 +449,21 @@ function PublicLanding() {
         <section className="landing-hero">
           <div>
             <span className="section-kicker">
-              <ShieldCheck /> Standard and Daily guided KYT
+              <ShieldCheck /> BASIC FOUR-ROUND KYT
             </span>
             <h1>
               See the work.
               <br />
-              <em>Predict the risk.</em>
+              <em>Anticipate danger.</em>
               <br />
               Act together.
             </h1>
             <p>
-              Collaborative Hazard Prediction Training (KYT) for teams who want practical,
-              observable actions before work begins.
+              KYT (Kiken Yochi Training) is a Japanese team practice for anticipating workplace
+              dangers and agreeing on action before work.
             </p>
             <div className="hero-actions">
-              <button className="button primary large" onClick={() => go("/login?mode=signup")}>
+              <button className="button primary large" onClick={() => go("/register")}>
                 Create your workspace
               </button>
               <button className="button secondary large" onClick={() => go("/reference")}>
@@ -459,11 +486,20 @@ function PublicLanding() {
             </div>
           </div>
         </section>
-        <section className="method-strip">
-          {([0, 1, 2, 3, 4] as const).map((round, index) => (
+        <section className="method-strip" aria-label="Basic Four-Round KYT method">
+          <article
+            className="preparation-step"
+            style={{ background: "var(--bg)", borderRight: "3px solid var(--line-strong)" }}
+          >
+            <span>PREP</span>
+            <small>BEFORE THE FOUR ROUNDS</small>
+            <h2>{standardContent.rounds[0].title}</h2>
+            <p>{standardContent.rounds[0].question}</p>
+          </article>
+          {([1, 2, 3, 4] as const).map((round) => (
             <article key={round}>
-              <span>{index + 1}</span>
-              <small>{standardContent.rounds[round].eyebrow}</small>
+              <span>{round}</span>
+              <small>ROUND {round}</small>
               <h2>{standardContent.rounds[round].title}</h2>
               <p>{standardContent.rounds[round].question}</p>
             </article>
@@ -481,9 +517,8 @@ function PublicLanding() {
             </h2>
           </div>
           <p>
-            KYTLab uses AI to create realistic, text-free discussion scenes and improve safety
-            language. Every suggestion remains advisory until your team reviews it. Local procedures
-            and requirements always take precedence.
+            AI suggestions are advisory; KYT does not replace site checks, work procedures, risk
+            assessment, supervision, or legal requirements.
           </p>
         </section>
       </main>
@@ -498,8 +533,11 @@ function LoginPage({
   onAuthenticated: (user: User) => void;
   next?: string;
 }) {
-  const initialSignUp = new URLSearchParams(location.search).get("mode") === "signup";
-  const [signUp, setSignUp] = useState(initialSignUp);
+  const initialSignUp =
+    location.pathname === "/register" ||
+    new URLSearchParams(location.search).get("mode") === "signup";
+  const signUp = initialSignUp;
+  const [showPassword, setShowPassword] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -541,15 +579,12 @@ function LoginPage({
             <ShieldCheck /> FIELD GUIDE ACCESS
           </span>
           <h1>Bring the team into the conversation.</h1>
-          <p>
-            Prepare realistic work scenarios, guide each Standard or Daily practice step, and keep a
-            clear training record.
-          </p>
+          <p>Prepare a scenario, guide the Basic Four-Round KYT method, and keep a clear record.</p>
           <ol>
-            <li>Identify observable dangers</li>
-            <li>Choose one focus danger</li>
-            <li>Adopt one practical action</li>
-            <li>Close with one team commitment and a three-repeat CHECK! call</li>
+            <li>Describe at least three hazards</li>
+            <li>Choose one priority hazard</li>
+            <li>Develop 2–3 control actions</li>
+            <li>Set one team action goal and point-and-call</li>
           </ol>
         </section>
         <section className="auth-card">
@@ -584,17 +619,28 @@ function LoginPage({
                 required
               />
             </label>
-            <label>
-              Password
-              <input
-                type="password"
-                autoComplete={signUp ? "new-password" : "current-password"}
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </label>
+            <div className="auth-password-field">
+              <label htmlFor="auth-password">Password</label>
+              <span className="password-field">
+                <input
+                  id="auth-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={signUp ? "new-password" : "current-password"}
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Conceal entered value" : "Reveal entered value"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff /> : <Eye />}
+                </button>
+              </span>
+            </div>
             {error && (
               <p className="form-error" role="alert">
                 <AlertTriangle />
@@ -609,7 +655,9 @@ function LoginPage({
           <button
             className="auth-switch"
             onClick={() => {
-              setSignUp(!signUp);
+              const destination = new URLSearchParams(location.search).get("next");
+              const target = signUp ? "/login" : "/register";
+              go(destination ? `${target}?next=${encodeURIComponent(destination)}` : target);
               setError("");
             }}
           >
@@ -630,6 +678,9 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [teamName, setTeamName] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
   const [memberTeamId, setMemberTeamId] = useState("");
+  const [rosterTeamId, setRosterTeamId] = useState("");
+  const [teamBusy, setTeamBusy] = useState<"create" | "member" | "">("");
+  const [teamNotice, setTeamNotice] = useState("");
   const load = useCallback(
     () =>
       request<DashboardData>("/api/dashboard")
@@ -655,6 +706,8 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const createTeam = async (event: FormEvent) => {
     event.preventDefault();
     if (!teamName.trim()) return;
+    setTeamBusy("create");
+    setTeamNotice("");
     try {
       await request("/api/teams", {
         method: "POST",
@@ -662,23 +715,31 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
       });
       setTeamName("");
       await load();
+      setTeamNotice("Team created.");
     } catch {
       setError("Could not create the team. Check your connection, then try again.");
+    } finally {
+      setTeamBusy("");
     }
   };
   const addMember = async (event: FormEvent) => {
     event.preventDefault();
     if (!memberEmail || !memberTeamId) return;
+    setTeamBusy("member");
+    setTeamNotice("");
     try {
-      await request(`/api/teams/${memberTeamId}/members`, {
+      const result = await request<{ added: boolean }>(`/api/teams/${memberTeamId}/members`, {
         method: "POST",
         body: JSON.stringify({ email: memberEmail }),
       });
       setMemberEmail("");
       setError("");
-      load();
+      await load();
+      setTeamNotice(result.added ? "Member added." : "This person is already a member.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not add the team member");
+    } finally {
+      setTeamBusy("");
     }
   };
   if (!data && !error) return <Busy label="Preparing your field guide…" />;
@@ -690,7 +751,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
           <div>
             <span className="section-kicker">YOUR FIELD GUIDE</span>
             <h1>Good to see you, {user.name.split(" ")[0]}.</h1>
-            <p>Prepare a worksite scene or continue a team session.</p>
+            <p>Prepare a scenario or continue a Basic Four-Round KYT session.</p>
           </div>
           <button className="button primary large" onClick={() => go("/tasks/new")}>
             <Plus /> Prepare a scenario
@@ -722,10 +783,12 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
               <article className="dashboard-block sessions-block">
                 <header>
                   <div>
-                    <small>LIVE WORK</small>
-                    <h2>Training sessions</h2>
+                    <small>RECENT WORK</small>
+                    <h2>Recent sessions</h2>
                   </div>
-                  <span className="count-pill">{data.sessions.length}</span>
+                  <button className="text-button" onClick={() => go("/sessions")}>
+                    View all
+                  </button>
                 </header>
                 {data.sessions.length ? (
                   <div className="dashboard-list">
@@ -736,11 +799,8 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                           <b>{session.title}</b>
                           <small>
                             {session.teamName} · {sessionStageLabel(session)} ·{" "}
-                            {session.participantCount} participants
+                            {countLabel(session.participantCount, "participant")}
                           </small>
-                          <span className="mode-badge session-mode">
-                            {enContent.modes[session.mode ?? "standard"].title}
-                          </span>
                         </span>
                         <strong>Open →</strong>
                       </button>
@@ -762,6 +822,9 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                   <button className="text-button" onClick={() => go("/tasks/new")}>
                     <Plus /> New
                   </button>
+                  <button className="text-button" onClick={() => go("/my-scenarios")}>
+                    View all
+                  </button>
                 </header>
                 {data.tasks.length ? (
                   <div className="scenario-mini-grid">
@@ -777,7 +840,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                         <span>
                           <b>{task.title}</b>
                           <small>
-                            {task.imageStatus} · {task.sessionCount} sessions
+                            {task.imageStatus} · {countLabel(task.sessionCount, "session")}
                           </small>
                         </span>
                       </button>
@@ -796,18 +859,27 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                 <div>
                   <small>COLLABORATION</small>
                   <h2>Your teams</h2>
+                  <p>
+                    Open a team to check members. New coworkers can join through a session invite.
+                  </p>
                 </div>
               </header>
               <div className="team-chips">
                 {data.teams.length ? (
                   data.teams.map((team) => (
-                    <span key={team.id}>
+                    <button
+                      key={team.id}
+                      type="button"
+                      onClick={() => setRosterTeamId(team.id)}
+                      aria-label={`View members of ${team.name}`}
+                    >
                       <Users />
                       <b>{team.name}</b>
                       <small>
-                        {team.memberCount} members · {team.role}
+                        {countLabel(team.memberCount, "member")} · {team.role}
                       </small>
-                    </span>
+                      <strong>View members</strong>
+                    </button>
                   ))
                 ) : (
                   <div className="team-start-fallback" role="status">
@@ -823,6 +895,11 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                 )}
               </div>
               <div className="team-forms">
+                {teamNotice && (
+                  <p className="team-notice" role="status">
+                    <CheckCircle2 /> {teamNotice}
+                  </p>
+                )}
                 <form onSubmit={createTeam}>
                   <input
                     aria-label="New team name"
@@ -831,8 +908,11 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                     placeholder="Create a team…"
                     maxLength={100}
                   />
-                  <button className="button secondary" disabled={!teamName.trim()}>
-                    <Plus /> Add team
+                  <button
+                    className="button secondary"
+                    disabled={!teamName.trim() || Boolean(teamBusy)}
+                  >
+                    {teamBusy === "create" ? <Loader2 className="spin" /> : <Plus />} Add team
                   </button>
                 </form>
                 {data.teams.some((team) => team.role === "owner") && (
@@ -860,16 +940,262 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
                       placeholder="Registered member email…"
                       required
                     />
-                    <button className="button secondary" disabled={!memberTeamId || !memberEmail}>
-                      <Users /> Add member
+                    <button
+                      className="button secondary"
+                      disabled={!memberTeamId || !memberEmail || Boolean(teamBusy)}
+                    >
+                      {teamBusy === "member" ? <Loader2 className="spin" /> : <Users />} Add member
                     </button>
                   </form>
                 )}
               </div>
             </section>
+            <TeamRosterModal teamId={rosterTeamId} onClose={() => setRosterTeamId("")} />
           </>
         )}
       </main>
+    </div>
+  );
+}
+
+function SessionsPage({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const [items, setItems] = useState<SessionSummary[]>([]);
+  const [filter, setFilter] = useState<"all" | "active" | "completed" | "archived">("all");
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    setError("");
+    return request<{ items: SessionSummary[] }>("/api/sessions?limit=100")
+      .then((result) => setItems(result.items))
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : "Could not load sessions."),
+      );
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const visible = filter === "all" ? items : items.filter((item) => item.status === filter);
+  return (
+    <div className="portal-page">
+      <PortalHeader user={user} onSignOut={onSignOut} />
+      <main className="collection-page">
+        <button className="back-link" onClick={() => go("/")}>
+          <ArrowLeft /> Dashboard
+        </button>
+        <header>
+          <div>
+            <span className="section-kicker">TRAINING RECORDS</span>
+            <h1>Sessions</h1>
+          </div>
+          <select
+            aria-label="Filter sessions"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value as typeof filter)}
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="completed">Completed</option>
+            <option value="archived">Archived</option>
+          </select>
+        </header>
+        {error ? (
+          <ErrorPanel message={error} retry={load} />
+        ) : (
+          <section className="dashboard-block sessions-block collection-list">
+            {visible.length ? (
+              <div className="dashboard-list">
+                {visible.map((session) => (
+                  <button key={session.id} onClick={() => go(`/sessions/${session.id}`)}>
+                    <span className={`status-dot ${session.status}`} />
+                    <span>
+                      <b>{session.title}</b>
+                      <small>
+                        {session.teamName} · {sessionStageLabel(session)} ·{" "}
+                        {countLabel(session.participantCount, "participant")}
+                      </small>
+                    </span>
+                    <strong>Open →</strong>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="small-empty">
+                <ClipboardList />
+                <p>No sessions match this filter.</p>
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function MyScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const [items, setItems] = useState<Task[]>([]);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    setError("");
+    return request<{ items: Task[] }>("/api/tasks?limit=100")
+      .then((result) => setItems(result.items))
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : "Could not load scenarios."),
+      );
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const normalized = query.trim().toLowerCase();
+  const visible = normalized
+    ? items.filter((item) => `${item.title} ${item.situation}`.toLowerCase().includes(normalized))
+    : items;
+  return (
+    <div className="portal-page">
+      <PortalHeader user={user} onSignOut={onSignOut} />
+      <main className="collection-page">
+        <button className="back-link" onClick={() => go("/")}>
+          <ArrowLeft /> Dashboard
+        </button>
+        <header>
+          <div>
+            <span className="section-kicker">REUSABLE</span>
+            <h1>Your scenarios</h1>
+          </div>
+          <input
+            aria-label="Search scenarios"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search scenarios…"
+          />
+          <button className="button primary" onClick={() => go("/tasks/new")}>
+            <Plus /> New scenario
+          </button>
+        </header>
+        {error ? (
+          <ErrorPanel message={error} retry={load} />
+        ) : (
+          <div className="my-scenarios-grid">
+            {visible.map((task) => (
+              <button key={task.id} onClick={() => go(`/tasks/${task.id}`)}>
+                {task.imageUrl ? (
+                  <img src={task.imageUrl} alt="" />
+                ) : (
+                  <span className="image-placeholder">
+                    <Image />
+                  </span>
+                )}
+                <span>
+                  <b>{task.title}</b>
+                  <small>{task.imageStatus}</small>
+                  <p>{task.situation}</p>
+                </span>
+              </button>
+            ))}
+            {!visible.length && (
+              <div className="small-empty">
+                <Image />
+                <p>No scenarios match your search.</p>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function TeamRosterModal({ teamId, onClose }: { teamId: string; onClose: () => void }) {
+  const [roster, setRoster] = useState<TeamRoster | null>(null);
+  const [error, setError] = useState("");
+  const [removingId, setRemovingId] = useState("");
+  const dialogRef = useRef<HTMLElement>(null);
+  useDialogFocus(dialogRef, onClose, Boolean(teamId));
+  const loadRoster = useCallback(() => {
+    if (!teamId) return;
+    setRoster(null);
+    setError("");
+    request<TeamRoster>(`/api/teams/${teamId}/members`)
+      .then(setRoster)
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : "Could not load team members."),
+      );
+  }, [teamId]);
+  useEffect(() => {
+    if (!teamId) {
+      setRoster(null);
+      setError("");
+      return;
+    }
+    loadRoster();
+  }, [loadRoster, teamId]);
+  if (!teamId) return null;
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <section
+        ref={dialogRef}
+        className="team-roster-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="team-roster-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header>
+          <div>
+            <small>TEAM</small>
+            <h2 id="team-roster-title">{roster?.name ?? "Team members"}</h2>
+          </div>
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onClose}
+            aria-label="Close team members"
+          >
+            <X />
+          </button>
+        </header>
+        {error ? (
+          <ErrorPanel message={error} retry={loadRoster} />
+        ) : roster ? (
+          <div className="team-roster-list">
+            {roster.members.map((member) => (
+              <div key={member.id}>
+                <span aria-hidden="true">{member.name.trim().charAt(0).toUpperCase()}</span>
+                <b>{member.name}</b>
+                {member.isViewer && <em>You</em>}
+                <small>{member.role === "owner" ? "Owner" : "Member"}</small>
+                {roster.viewerRole === "owner" && member.role === "member" && (
+                  <button
+                    type="button"
+                    className="text-button danger-text"
+                    disabled={removingId === member.id}
+                    onClick={async () => {
+                      if (!window.confirm(`Remove ${member.name} from ${roster.name}?`)) return;
+                      setRemovingId(member.id);
+                      setError("");
+                      try {
+                        await request(`/api/teams/${teamId}/members/${member.id}`, {
+                          method: "DELETE",
+                        });
+                        await loadRoster();
+                      } catch (reason) {
+                        setError(
+                          reason instanceof Error ? reason.message : "Could not remove the member.",
+                        );
+                      } finally {
+                        setRemovingId("");
+                      }
+                    }}
+                  >
+                    {removingId === member.id ? "Removing…" : "Remove"}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Busy label="Loading members…" />
+        )}
+      </section>
     </div>
   );
 }
@@ -928,10 +1254,12 @@ function ScenarioForm({
   existing,
   templates = [],
   onSaved,
+  onCancel,
 }: {
   existing?: Task;
   templates?: LibraryScenario[];
   onSaved: (task: Task) => void;
+  onCancel: () => void;
 }) {
   const [values, setValues] = useState<Partial<Task>>(existing ?? {});
   const [sourceImage, setSourceImage] = useState<File | null>(null);
@@ -972,8 +1300,9 @@ function ScenarioForm({
     event.preventDefault();
     setBusy(true);
     setError("");
+    let saved: Task | undefined;
     try {
-      let saved = await request<Task>(existing ? `/api/tasks/${existing.id}` : "/api/tasks", {
+      saved = await request<Task>(existing ? `/api/tasks/${existing.id}` : "/api/tasks", {
         method: existing ? "PATCH" : "POST",
         body: JSON.stringify({
           ...values,
@@ -989,10 +1318,21 @@ function ScenarioForm({
         });
         await request(`/api/tasks/${saved.id}/generate-image`, { method: "POST" });
         saved = { ...saved, imageStatus: "generating" };
+      } else if (existing?.sourceImageUrl && serverSourceRemoved) {
+        await request(`/api/tasks/${saved.id}/source-image`, { method: "DELETE" });
+        saved = { ...saved, sourceImageUrl: null, sourceImageName: null };
       }
       onSaved(saved);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not save the scenario");
+      if (saved && !existing) {
+        sessionStorage.setItem(
+          "kyt-route-notice",
+          "The scenario was saved, but its illustration did not finish. Retry image generation from the scenario page.",
+        );
+        onSaved(saved);
+      } else {
+        setError(reason instanceof Error ? reason.message : "Could not save the scenario");
+      }
     } finally {
       setBusy(false);
     }
@@ -1030,6 +1370,62 @@ function ScenarioForm({
           required
         />
       </div>
+      <details className="scenario-context wide" open={Boolean(existing)}>
+        <summary>
+          <span>
+            <b>Work context</b>
+            <small>Recommended for a more accurate scenario</small>
+          </span>
+          <strong>Optional</strong>
+        </summary>
+        <div>
+          <label>
+            Work area
+            <input
+              value={String(values.location ?? "")}
+              onChange={(event) => setValues({ ...values, location: event.target.value })}
+              placeholder="Warehouse loading aisle"
+              maxLength={500}
+            />
+          </label>
+          <label>
+            People and roles
+            <input
+              value={String(values.people ?? "")}
+              onChange={(event) => setValues({ ...values, people: event.target.value })}
+              placeholder="Forklift operator and spotter"
+              maxLength={500}
+            />
+          </label>
+          <label>
+            Equipment or materials
+            <textarea
+              value={String(values.tools ?? "")}
+              onChange={(event) => setValues({ ...values, tools: event.target.value })}
+              placeholder="Forklift, pallet, marked pedestrian route"
+              maxLength={1000}
+            />
+          </label>
+          <label>
+            Conditions or changes
+            <textarea
+              value={String(values.background ?? "")}
+              onChange={(event) => setValues({ ...values, background: event.target.value })}
+              placeholder="Busy shift; temporary materials narrow the aisle"
+              maxLength={3000}
+            />
+          </label>
+          <label className="wide">
+            Required rules or exclusions
+            <textarea
+              value={String(values.notes ?? "")}
+              onChange={(event) => setValues({ ...values, notes: event.target.value })}
+              placeholder="Do not assume controls that are not visible or stated"
+              maxLength={2000}
+            />
+          </label>
+        </div>
+      </details>
       <div className="scenario-style-field wide">
         <label htmlFor="scenario-visual-style">Visual style</label>
         <select
@@ -1083,18 +1479,8 @@ function ScenarioForm({
             <button
               type="button"
               className="button ghost"
-              onClick={async () => {
-                if (existing?.sourceImageUrl && !serverSourceRemoved) {
-                  try {
-                    await request(`/api/tasks/${existing.id}/source-image`, { method: "DELETE" });
-                    setServerSourceRemoved(true);
-                  } catch (reason) {
-                    setError(
-                      reason instanceof Error ? reason.message : "Could not remove the image",
-                    );
-                    return;
-                  }
-                }
+              onClick={() => {
+                if (existing?.sourceImageUrl) setServerSourceRemoved(true);
                 setSourceImage(null);
                 setSourcePreview(null);
                 if (imageInputRef.current) imageInputRef.current.value = "";
@@ -1126,7 +1512,7 @@ function ScenarioForm({
         </p>
       )}
       <div className="form-actions wide">
-        <button type="button" className="button ghost" onClick={() => history.back()}>
+        <button type="button" className="button ghost" onClick={onCancel}>
           Cancel
         </button>
         <button className="button primary" disabled={busy}>
@@ -1205,7 +1591,11 @@ function NewTaskPage({ user, onSignOut }: { user: User; onSignOut: () => void })
             <BookOpen /> Show setup guide
           </button>
         </div>
-        <ScenarioForm templates={templates} onSaved={(task) => go(`/tasks/${task.id}`)} />
+        <ScenarioForm
+          templates={templates}
+          onSaved={(task) => go(`/tasks/${task.id}`)}
+          onCancel={() => go("/")}
+        />
         <div className="disclaimer">
           <ShieldCheck />
           <p>
@@ -1234,8 +1624,9 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
   const [sessionError, setSessionError] = useState("");
   const [editing, setEditing] = useState(false);
   const [teamId, setTeamId] = useState("");
-  const [mode, setMode] = useState<SessionMode>("standard");
   const [shareCopied, setShareCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [sessionCreating, setSessionCreating] = useState(false);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
   const [imageRetry, setImageRetry] = useState(0);
   const sharedToken = new URLSearchParams(location.search).get("t");
@@ -1309,15 +1700,18 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
   }, [task, loadTask]);
   const createSession = async () => {
     setSessionError("");
+    setSessionCreating(true);
     try {
       const state = await request<SessionState>("/api/sessions", {
         method: "POST",
-        body: JSON.stringify({ taskId: id, teamId, mode }),
+        body: JSON.stringify({ taskId: id, teamId, mode: "standard" }),
       });
       go(`/sessions/${state.id}`);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Could not start the session.";
       setSessionError(`${message} Check the selected team, then try again.`);
+    } finally {
+      setSessionCreating(false);
     }
   };
   if (!task && !taskUnavailable && !taskError) return <Busy label="Loading scenario…" />;
@@ -1398,6 +1792,7 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                   setTask({ ...task, ...saved });
                   setEditing(false);
                 }}
+                onCancel={() => setEditing(false)}
               />
             </>
           ) : (
@@ -1466,6 +1861,9 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                     </div>
                   </dl>
                   <div className="task-buttons">
+                    <span className="sr-only" role="status" aria-live="polite">
+                      {shareCopied ? "Scenario share link copied." : ""}
+                    </span>
                     {!task.shared && (
                       <>
                         <button className="button secondary" onClick={() => setEditing(true)}>
@@ -1473,18 +1871,38 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                         </button>
                         <button
                           className="button secondary"
+                          disabled={regenerating || task.imageStatus === "generating"}
                           onClick={async () => {
-                            await request(`/api/tasks/${id}/generate-image`, {
-                              method: "POST",
-                            });
-                            loadTask();
+                            if (
+                              !window.confirm(
+                                "Generate a replacement illustration? The current illustration will be replaced when the new one is ready.",
+                              )
+                            )
+                              return;
+                            setRegenerating(true);
+                            try {
+                              await request(`/api/tasks/${id}/generate-image`, {
+                                method: "POST",
+                              });
+                              await loadTask();
+                            } catch (reason) {
+                              setTaskError(
+                                reason instanceof Error
+                                  ? reason.message
+                                  : "Could not regenerate the illustration.",
+                              );
+                            } finally {
+                              setRegenerating(false);
+                            }
                           }}
                         >
-                          <RefreshCw /> Regenerate
+                          {regenerating ? <Loader2 className="spin" /> : <RefreshCw />}
+                          {regenerating ? "Starting…" : "Regenerate image"}
                         </button>
                         {task.shareToken && (
                           <button
                             className="button secondary"
+                            aria-label={`Copy share link for ${task.title}`}
                             onClick={async () => {
                               await navigator.clipboard.writeText(
                                 `${location.origin}/tasks/${id}?t=${task.shareToken}`,
@@ -1493,7 +1911,7 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                               window.setTimeout(() => setShareCopied(false), 2000);
                             }}
                           >
-                            <Users /> {shareCopied ? "Link copied" : "Share scenario"}
+                            <Users /> {shareCopied ? "Link copied" : "Copy share link"}
                           </button>
                         )}
                       </>
@@ -1535,27 +1953,9 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
               {!task.shared && (
                 <section className="start-session-card">
                   <div>
-                    <small>READY TO FACILITATE?</small>
-                    <h2>Start a new training session</h2>
-                    <p>Review the scenario with the team before you begin.</p>
-                    <fieldset className="mode-choice">
-                      <legend>Session type</legend>
-                      {(["standard", "daily"] as const).map((value) => (
-                        <label key={value} className={mode === value ? "selected" : ""}>
-                          <input
-                            type="radio"
-                            name="session-mode"
-                            value={value}
-                            checked={mode === value}
-                            onChange={() => setMode(value)}
-                          />
-                          <span>
-                            <b>{enContent.modes[value].title}</b>
-                            <small>{enContent.modes[value].description}</small>
-                          </span>
-                        </label>
-                      ))}
-                    </fieldset>
+                    <small>BASIC FOUR-ROUND KYT</small>
+                    <h2>Create a team session</h2>
+                    <p>You will facilitate. Invite participants after the session is created.</p>
                   </div>
                   {teams.length ? (
                     <div>
@@ -1568,13 +1968,21 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                             </option>
                           ))}
                         </select>
+                        <small>
+                          {countLabel(
+                            teams.find((team) => team.id === teamId)?.memberCount ?? 0,
+                            "member",
+                          )}{" "}
+                          in this team
+                        </small>
                       </label>
                       <button
                         className="button primary large"
-                        disabled={task.imageStatus !== "ready" || !teamId}
+                        disabled={task.imageStatus !== "ready" || !teamId || sessionCreating}
                         onClick={createSession}
                       >
-                        <Users /> Start session
+                        {sessionCreating ? <Loader2 className="spin" /> : <Users />}
+                        {sessionCreating ? "Creating…" : "Create session"}
                       </button>
                     </div>
                   ) : teamsLoaded ? (
@@ -1623,7 +2031,6 @@ function TaskPage({ id, user, onSignOut }: { id: string; user: User; onSignOut: 
                         <b>{session.title}</b>
                         <small>
                           {session.team.name} ·{" "}
-                          {enContent.modes[session.mode === "daily" ? "daily" : "standard"].title} ·{" "}
                           {sessionStageLabel({
                             currentRound: session.currentRound ?? 0,
                             mode: session.mode === "daily" ? "daily" : "standard",
@@ -1694,7 +2101,7 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
       setActionError("Could not copy the scenario. Check your connection, then try again.");
     }
   };
-  const openExample = async (id: string) => {
+  const createExampleCopy = async (id: string) => {
     if (!teamId) {
       setActionError(
         "No team is available yet. Check again for your starter team, or open the dashboard if setup did not finish.",
@@ -1710,7 +2117,7 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
       go(`/sessions/${state.id}`);
     } catch (reason) {
       setActionError(
-        reason instanceof Error ? reason.message : "Could not open the worked example",
+        reason instanceof Error ? reason.message : "Could not create the worked-example copy",
       );
     }
   };
@@ -1725,12 +2132,14 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
           <BookOpen /> PRACTICE LIBRARY
         </span>
         <h1>Worked English scenarios</h1>
-        <p>Copy a scenario into your workspace or open a completed model-answer session.</p>
+        <p>Copy a blank scenario or create a prefilled practice copy for your team.</p>
         {teams.length ? (
           <label className="library-team-picker">
             <span>
-              <b>Team for worked examples</b>
-              <small>Completed examples will open for this team.</small>
+              <b>Team for practice copies</b>
+              <small>
+                Creating one adds a scenario and editable practice session to this team.
+              </small>
             </span>
             <select value={teamId} onChange={(event) => setTeamId(event.target.value)}>
               {teams.map((team) => (
@@ -1787,15 +2196,20 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
                 <h2>{item.title}</h2>
                 <p>{item.situation}</p>
                 <div>
-                  <button className="button primary" onClick={() => copyScenario(item.id)}>
-                    Use scenario
+                  <button
+                    className="button primary"
+                    aria-label={`Copy blank scenario: ${item.title}`}
+                    onClick={() => copyScenario(item.id)}
+                  >
+                    Copy blank scenario
                   </button>
                   <button
                     className="button secondary"
                     disabled={!teamId}
-                    onClick={() => openExample(item.id)}
+                    aria-label={`Create worked practice session: ${item.title}`}
+                    onClick={() => createExampleCopy(item.id)}
                   >
-                    View worked example
+                    Create worked practice session
                   </button>
                 </div>
               </div>
@@ -1809,29 +2223,29 @@ function ScenariosPage({ user, onSignOut }: { user: User; onSignOut: () => void 
 
 const guideRounds = [
   {
-    title: "Find the dangers",
-    question: "What dangers are hidden in this work situation?",
-    rule: "Describe each danger as a clear cause and what could happen. Keep the sentence observable and specific.",
+    title: "Understand the situation",
+    question: "What hazards are hidden here?",
+    rule: "State the cause and possible incident.",
     example:
       "Because the load blocks the driver's view, the forklift could strike a pedestrian in the shared aisle.",
   },
   {
-    title: "Choose one focus danger",
-    question: "Which danger requires the team's highest attention today?",
-    rule: "In Standard practice, the team votes and the facilitator confirms exactly one focus danger, then rates severity and likelihood. Daily practice uses its one saved danger directly and skips voting and rating.",
-    example: "Focus danger: restricted forward visibility and pedestrian exposure.",
+    title: "Identify the priority hazard",
+    question: "Which hazard matters most now?",
+    rule: "Vote, then confirm exactly one priority.",
+    example: "Priority: blocked view and pedestrian exposure.",
   },
   {
-    title: "Plan practical actions",
-    question: "What will we do about the focus danger?",
-    rule: "State who will do what, when, and how the team will confirm it. Standard practice adopts exactly one priority action.",
+    title: "Develop control actions",
+    question: "What will control it?",
+    rule: "Create 2–3 actions: who, what, when, and check.",
     example:
       "The forklift operator will travel in reverse before entering the aisle and confirm the route is clear.",
   },
   {
-    title: "Make the team commitment",
-    question: "What will our team do, check, and say together?",
-    rule: "Save one commitment linked to the priority action, then point and repeat its short CHECK! call three times.",
+    title: "Set the team action goal",
+    question: "What will we do and check?",
+    rule: "Choose one action, then point-and-call.",
     example: "We will stop and confirm the shared aisle is clear. Route clear — CHECK!",
   },
 ];
@@ -1845,12 +2259,18 @@ function ReferencePage({ user, onSignOut }: { user?: User | null; onSignOut?: ()
           <ArrowLeft /> Back
         </button>
         <span className="section-kicker">
-          <BookOpen /> GUIDED STANDARD AND DAILY KYT
+          <BookOpen /> BASIC FOUR-ROUND KYT
         </span>
         <h1>Facilitator field guide</h1>
-        <p className="lead">
-          Hazard Prediction Training (KYT) turns a work scene into an observable team commitment.
-        </p>
+        <p className="lead">A Japanese team method for turning hazards into one clear action.</p>
+        <section className="reference-section preparation-step">
+          <small>BEFORE ROUND 1 · PREPARATION</small>
+          <h2>Confirm the real work</h2>
+          <p>
+            Check the task, site changes, procedures, and safeguards. Ask each person: Fit for this
+            task? Role clear? Need help?
+          </p>
+        </section>
         <div className="reference-rounds">
           {guideRounds.map((round, index) => (
             <article key={round.title}>
@@ -1869,8 +2289,8 @@ function ReferencePage({ user, onSignOut }: { user?: User | null; onSignOut?: ()
             </article>
           ))}
         </div>
-        <section className="reference-section">
-          <h2>Incident-type self-questions</h2>
+        <details className="reference-section reference-prompts">
+          <summary>Need hazard prompts?</summary>
           <div className="taxonomy">
             {enContent.incidentQuestions.map(({ key, label, question }) => (
               <div key={key}>
@@ -1879,7 +2299,7 @@ function ReferencePage({ user, onSignOut }: { user?: User | null; onSignOut?: ()
               </div>
             ))}
           </div>
-        </section>
+        </details>
         <div className="disclaimer">
           <ShieldCheck />
           <p>
@@ -1918,6 +2338,16 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
       : []
     : session.measures;
   const primaryGoal = session.goals.find((goal) => goal.primary) ?? session.goals[0] ?? null;
+  const adoptedMeasure =
+    reportMeasures.find((measure) => measure.adopted) ?? reportMeasures[0] ?? null;
+  const normalizeReportText = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+  const situationText = normalizeReportText(session.scenario.situation);
+  const backgroundText = normalizeReportText(session.scenario.background ?? "");
+  const notesText = normalizeReportText(session.scenario.notes ?? "");
+  const showBackground = Boolean(backgroundText && backgroundText !== situationText);
+  const showNotes = Boolean(
+    notesText && notesText !== situationText && notesText !== backgroundText,
+  );
   const authorName = (id: string) =>
     session.participants.find((participant) => participant.id === id)?.name ?? "Former participant";
   return (
@@ -1944,17 +2374,45 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
             {v2 && (
               <>
                 {" "}
-                <span className="mode-badge">{content.modes[mode].title}</span>
+                <span className="mode-badge">
+                  {daily ? "Legacy Daily session" : "Basic Four-Round KYT"}
+                </span>
               </>
             )}
           </p>
         </header>
+        <section className="report-executive-summary" aria-labelledby="report-summary-title">
+          <div>
+            <small>AT A GLANCE</small>
+            <h2 id="report-summary-title">Team decision summary</h2>
+          </div>
+          <dl>
+            <div>
+              <dt>Priority danger</dt>
+              <dd>{focusHazard?.body ?? "Not selected"}</dd>
+            </div>
+            <div>
+              <dt>Priority action</dt>
+              <dd>{adoptedMeasure?.title ?? "Not selected"}</dd>
+            </div>
+            <div>
+              <dt>Point-and-call</dt>
+              <dd>{primaryGoal?.callout ?? "Not recorded"}</dd>
+            </div>
+            <div>
+              <dt>Team confirmation</dt>
+              <dd>
+                {session.teamCallCompletedAt ? "Confirmed by facilitator" : "Not yet confirmed"}
+              </dd>
+            </div>
+          </dl>
+        </section>
         <section className="report-scenario">
           <div>
             <small>TRAINING SCENARIO</small>
             <h2>{session.scenario.title}</h2>
             <p>{session.scenario.situation}</p>
-            <p>{session.scenario.background}</p>
+            {showBackground && <p>{session.scenario.background}</p>}
             <dl>
               <div>
                 <dt>Work area</dt>
@@ -1968,148 +2426,192 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
                 <dt>Equipment and tools</dt>
                 <dd>{session.scenario.tools || "Not specified"}</dd>
               </div>
-              <div>
-                <dt>Additional notes</dt>
-                <dd>{session.scenario.notes || "None"}</dd>
-              </div>
+              {showNotes && (
+                <div>
+                  <dt>Additional notes</dt>
+                  <dd>{session.scenario.notes}</dd>
+                </div>
+              )}
             </dl>
           </div>
-          <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
+          <figure className="report-annotated-scene">
+            <div>
+              <img src={session.scenario.imageUrl} alt={buildScenarioAltText(session.scenario)} />
+              {session.annotations.map((annotation, index) => (
+                <i
+                  className="report-scene-marker"
+                  key={annotation.id}
+                  style={{
+                    left: `${annotation.xRatio * 100}%`,
+                    top: `${annotation.yRatio * 100}%`,
+                  }}
+                  aria-hidden="true"
+                >
+                  {index + 1}
+                </i>
+              ))}
+            </div>
+            <figcaption>
+              {session.annotations.length
+                ? `${session.annotations.length} numbered hazard marker${session.annotations.length === 1 ? "" : "s"}; numbers match Round 1.`
+                : "No image markers were recorded."}
+            </figcaption>
+          </figure>
         </section>
-        <section>
+        <section className="report-attendance">
           <h2>Participants</h2>
-          <ul className="report-list">
+          <ul>
             {session.participants.map((participant) => (
               <li key={participant.id}>
-                {participant.name} — {participant.role}
+                <b>{participant.name}</b>
+                <span>{participant.role === "facilitator" ? "Facilitator" : "Participant"}</span>
+                <span>
+                  {session.healthChecks.some(
+                    (check) => check.userId === participant.id && check.ready && check.fitForWork,
+                  )
+                    ? "Ready at preparation"
+                    : "Readiness not recorded"}
+                </span>
               </li>
             ))}
           </ul>
         </section>
         {reportRounds.map((round, index) => (
-          <section key={round}>
-            <h2>
+          <details className="report-detail" key={round} open={round === 4}>
+            <summary>
               <span>{index + 1}</span>
-              {v2 ? content.rounds[round].title : roundMeta[round].title}
-            </h2>
-            {round === 1 &&
-              (daily && focusHazard ? (
-                <div className="report-key">
-                  <small>Today's focus danger</small>
-                  <p>{focusHazard.body}</p>
-                  <span>Added by {authorName(focusHazard.authorId)}</span>
-                </div>
-              ) : (
-                <ol className="report-list">
-                  {session.hazards.map((hazard) => (
-                    <li key={hazard.id}>
-                      <b>{hazard.body}</b>
-                      <small>
-                        Added by {authorName(hazard.authorId)}
-                        {hazard.accidentType ? ` · ${hazard.accidentType}` : ""}
-                        {v2 && hazard.isKey ? " · Focus danger" : ""}
-                      </small>
-                    </li>
-                  ))}
-                </ol>
-              ))}
-            {round === 2 &&
-              (v2 ? (focusHazard ? [focusHazard] : []) : keyHazards).map((hazard) => {
-                const band = riskBand(hazard.severity, hazard.likelihood);
-                return (
-                  <div className="report-key" key={hazard.id}>
-                    {v2 && <small>Focus danger</small>}
-                    <p>{hazard.body}</p>
-                    <b>
-                      {band.level} · {band.label} ({hazard.severity ?? "—"} ×{" "}
-                      {hazard.likelihood ?? "—"}) · {hazard.voterIds.length} vote
-                      {hazard.voterIds.length === 1 ? "" : "s"}
-                    </b>
+              <h2>{v2 ? content.rounds[round].title : roundMeta[round].title}</h2>
+              <small>Open details</small>
+            </summary>
+            <section>
+              {round === 1 &&
+                (daily && focusHazard ? (
+                  <div className="report-key">
+                    <small>Today's priority hazard</small>
+                    <p>{focusHazard.body}</p>
+                    <span>Added by {authorName(focusHazard.authorId)}</span>
                   </div>
-                );
-              })}
-            {round === 3 &&
-              reportMeasures.map((measure) => (
-                <div className="report-key" key={measure.id}>
-                  <small>
-                    {(v2 ? controlLabels : legacyReportControlLabels)[measure.category]} ·{" "}
-                    {measure.adopted ? "Adopted" : "Proposed"} · {authorName(measure.authorId)}
-                  </small>
-                  <p>{v2 ? buildPracticalActionText(measure) || measure.title : measure.title}</p>
-                  {v2 ? (
-                    <dl className="report-action-parts">
-                      <div>
-                        <dt>Who</dt>
-                        <dd>{measure.owner || "Not stated"}</dd>
-                      </div>
-                      <div>
-                        <dt>What</dt>
-                        <dd>{measure.title}</dd>
-                      </div>
-                      <div>
-                        <dt>When</dt>
-                        <dd>{measure.timing || "Not stated"}</dd>
-                      </div>
-                      <div>
-                        <dt>How the team confirms it</dt>
-                        <dd>{measure.verification || "Not stated"}</dd>
-                      </div>
-                    </dl>
-                  ) : (
-                    measure.detail && <span>{measure.detail}</span>
-                  )}
-                </div>
-              ))}
-            {round === 4 &&
-              (v2 ? (primaryGoal ? [primaryGoal] : []) : session.goals).map((goal) => (
-                <div className="report-goal" key={goal.id}>
-                  {v2 && <small>Team commitment</small>}
-                  <b>{goal.body}</b>
-                  <p>{goal.callout}</p>
-                  <small>
-                    Added by {authorName(goal.authorId)}
-                    {goal.primary && !v2 ? " · Primary goal" : ""}
-                  </small>
-                </div>
-              ))}
-            {round === 4 && v2 && (
-              <p className="report-team-call">
-                {session.teamCallCompletedAt
-                  ? `Three-repeat team call confirmed on ${new Intl.DateTimeFormat(undefined, {
-                      dateStyle: "long",
-                      timeStyle: "short",
-                    }).format(new Date(session.teamCallCompletedAt))}.`
-                  : "The three-repeat team call has not been confirmed yet."}
-              </p>
-            )}
-          </section>
+                ) : (
+                  <ol className="report-list">
+                    {session.hazards.map((hazard) => (
+                      <li key={hazard.id}>
+                        <b>{hazard.body}</b>
+                        <small>
+                          Added by {authorName(hazard.authorId)}
+                          {hazard.accidentType ? ` · ${hazard.accidentType}` : ""}
+                          {v2 && hazard.isKey ? " · Priority hazard" : ""}
+                        </small>
+                      </li>
+                    ))}
+                  </ol>
+                ))}
+              {round === 2 &&
+                (v2 ? (focusHazard ? [focusHazard] : []) : keyHazards).map((hazard) => {
+                  const band = v2 ? null : riskBand(hazard.severity, hazard.likelihood);
+                  return (
+                    <div className="report-key" key={hazard.id}>
+                      {v2 && <small>Priority hazard</small>}
+                      <p>{hazard.body}</p>
+                      <b>
+                        {v2
+                          ? "Confirmed priority"
+                          : `${band ? `${band.level} · ${band.label} · ` : ""}${hazard.voterIds.length} vote${hazard.voterIds.length === 1 ? "" : "s"}`}
+                      </b>
+                    </div>
+                  );
+                })}
+              {round === 3 &&
+                reportMeasures.map((measure) => (
+                  <div className="report-key" key={measure.id}>
+                    <small>
+                      {(v2 ? controlLabels : legacyReportControlLabels)[measure.category]} ·{" "}
+                      {measure.adopted ? "Adopted" : "Proposed"} · {authorName(measure.authorId)}
+                    </small>
+                    <p>{v2 ? buildPracticalActionText(measure) || measure.title : measure.title}</p>
+                    {v2 ? (
+                      <dl className="report-action-parts">
+                        <div>
+                          <dt>Who</dt>
+                          <dd>{measure.owner || "Not stated"}</dd>
+                        </div>
+                        <div>
+                          <dt>What</dt>
+                          <dd>{measure.title}</dd>
+                        </div>
+                        <div>
+                          <dt>When</dt>
+                          <dd>{measure.timing || "Not stated"}</dd>
+                        </div>
+                        <div>
+                          <dt>How the team confirms it</dt>
+                          <dd>{measure.verification || "Not stated"}</dd>
+                        </div>
+                      </dl>
+                    ) : (
+                      measure.detail && <span>{measure.detail}</span>
+                    )}
+                  </div>
+                ))}
+              {round === 4 &&
+                (v2 ? (primaryGoal ? [primaryGoal] : []) : session.goals).map((goal) => (
+                  <div className="report-goal" key={goal.id}>
+                    {v2 && <small>Team action goal</small>}
+                    <b>{goal.body}</b>
+                    <p>{goal.callout}</p>
+                    <small>
+                      Added by {authorName(goal.authorId)}
+                      {goal.primary && !v2 ? " · Primary goal" : ""}
+                    </small>
+                  </div>
+                ))}
+              {round === 4 && v2 && (
+                <p className="report-team-call">
+                  {session.teamCallCompletedAt
+                    ? `Three-repeat team call confirmed on ${new Intl.DateTimeFormat(undefined, {
+                        dateStyle: "long",
+                        timeStyle: "short",
+                      }).format(new Date(session.teamCallCompletedAt))}.`
+                    : "The three-repeat team call has not been confirmed yet."}
+                </p>
+              )}
+            </section>
+          </details>
         ))}
         {feedback && (
-          <section className="report-feedback">
-            <h2>{content.feedback.strengthsTitle}</h2>
-            {feedback.strengths.length ? (
-              <ul className="report-list">
-                {feedback.strengths.map((strength) => (
-                  <li key={strength}>{strength}</li>
-                ))}
-              </ul>
-            ) : (
-              <p>No completed steps were recorded yet.</p>
-            )}
-            {feedback.nextDecision ? (
-              <p>
-                <b>{content.feedback.nextDecisionTitle}:</b> {feedback.nextDecision.message}
-                {feedback.nextDecision.example && (
-                  <>
-                    <br />
-                    <b>Example:</b> {feedback.nextDecision.example}
-                  </>
-                )}
-              </p>
-            ) : (
-              <p>{content.feedback.completionNote}</p>
-            )}
-          </section>
+          <details className="report-detail report-feedback">
+            <summary>
+              <span>
+                <CheckCircle2 />
+              </span>
+              <h2>Training feedback</h2>
+              <small>Open details</small>
+            </summary>
+            <section>
+              <h2>{content.feedback.strengthsTitle}</h2>
+              {feedback.strengths.length ? (
+                <ul className="report-list">
+                  {feedback.strengths.map((strength) => (
+                    <li key={strength}>{strength}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No completed steps were recorded yet.</p>
+              )}
+              {feedback.nextDecision ? (
+                <p>
+                  <b>{content.feedback.nextDecisionTitle}:</b> {feedback.nextDecision.message}
+                  {feedback.nextDecision.example && (
+                    <>
+                      <br />
+                      <b>Example:</b> {feedback.nextDecision.example}
+                    </>
+                  )}
+                </p>
+              ) : (
+                <p>{content.feedback.completionNote}</p>
+              )}
+            </section>
+          </details>
         )}
         {session.review ? (
           <section>
@@ -2117,7 +2619,7 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
             <p>{(session.review as { overall?: string }).overall}</p>
           </section>
         ) : null}
-        {!daily && (
+        {!v2 && !daily && (
           <section>
             <h2>Risk matrix used</h2>
             <p>
@@ -2127,23 +2629,32 @@ function ReportPage({ id, user, onSignOut }: { id: string; user: User; onSignOut
           </section>
         )}
         {session.suggestions?.length ? (
-          <section>
-            <h2>AI advice history{v2 ? " (optional, advisory)" : ""}</h2>
-            {v2 && (
-              <p>
-                AI advice never changes the team's work by itself. The team reviews every suggestion
-                and decides.
-              </p>
-            )}
-            {session.suggestions.map((item) => (
-              <p key={item.id}>
-                <b>
-                  Step {item.round} · {aiSuggestionLabels[item.suggestionType] ?? "AI advice"}
-                </b>{" "}
-                — {item.status}
-              </p>
-            ))}
-          </section>
+          <details className="report-detail report-coach-history">
+            <summary>
+              <span>
+                <Sparkles />
+              </span>
+              <h2>KYT coach activity</h2>
+              <small>Optional · advisory</small>
+            </summary>
+            <section>
+              <h2>KYT coach history{v2 ? " (optional, advisory)" : ""}</h2>
+              {v2 && (
+                <p>
+                  Coaching explains the KYT principle and offers an editable example. The team still
+                  discusses and decides.
+                </p>
+              )}
+              {session.suggestions.map((item) => (
+                <p key={item.id}>
+                  <b>
+                    Step {item.round} · {aiSuggestionLabels[item.suggestionType] ?? "AI advice"}
+                  </b>{" "}
+                  — {item.status === "rejected" ? "viewed — not applied" : item.status}
+                </p>
+              ))}
+            </section>
+          </details>
         ) : null}
         <footer>
           <ShieldCheck />
@@ -2222,16 +2733,18 @@ export function PortalApp() {
   if (!user) {
     if (path === "/") return <PublicLanding />;
     const destination =
-      path === "/login"
+      path === "/login" || path === "/register"
         ? (new URLSearchParams(location.search).get("next") ?? "/")
         : `${path}${location.search}`;
-    return <LoginPage onAuthenticated={setUser} next={destination} />;
+    return <LoginPage key={path} onAuthenticated={setUser} next={destination} />;
   }
-  if (path === "/login") {
+  if (path === "/login" || path === "/register") {
     go("/");
     return <Busy />;
   }
   if (path === "/tasks/new") return <NewTaskPage user={user} onSignOut={signOut} />;
+  if (path === "/sessions") return <SessionsPage user={user} onSignOut={signOut} />;
+  if (path === "/my-scenarios") return <MyScenariosPage user={user} onSignOut={signOut} />;
   if (sessionMatch) return <SessionRoute id={sessionMatch[1]} />;
   if (taskMatch) return <TaskPage id={taskMatch[1]} user={user} onSignOut={signOut} />;
   if (reportMatch) return <ReportPage id={reportMatch[1]} user={user} onSignOut={signOut} />;

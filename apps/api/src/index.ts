@@ -11,16 +11,16 @@ import {
   getWorkflowSequence,
   hazardCreateSchema,
   type ImageGenerationRequest,
+  legacyStructuredHazardCreateSchema,
   measureCreateSchema,
   normalizeCheckCall,
   practicalActionCreateSchema,
   practicalActionUpdateSchema,
   type Round,
   ratioSchema,
+  type SessionMode,
   sessionCreateSchema,
   sessionJoinSchema,
-  type SessionMode,
-  legacyStructuredHazardCreateSchema,
   structuredHazardCreateSchema,
   type WorkflowVersion,
 } from "@kytlab/shared";
@@ -248,11 +248,6 @@ const resetTeamCall = (tx: Prisma.TransactionClient, sessionId: string) =>
 const rejectDailyRoute = (workflow: SessionWorkflow, message: string) => {
   if (isDailyV2(workflow)) throw new PublicError(409, message);
 };
-const requireStandardAi = (workflow: SessionWorkflow) =>
-  rejectDailyRoute(
-    workflow,
-    "Optional AI advice is not available for Daily one-danger practice. Complete the guided steps instead.",
-  );
 const workedExampleHazardParts = (value: string) => {
   const separator = value.indexOf(",");
   if (separator < 0)
@@ -274,7 +269,6 @@ async function createTrainingSession(
   taskId: string,
   teamId: string,
   title: string | undefined,
-  mode: SessionMode = "standard",
 ) {
   await teamAccess(teamId, userId);
   const task = await taskAccess(taskId, userId);
@@ -288,7 +282,7 @@ async function createTrainingSession(
       title: safeTitle(title || task.title),
       taskId,
       teamId,
-      mode,
+      mode: "standard",
       workflowVersion: 2,
       shareToken: shareToken(),
       participants: { create: { userId, role: "facilitator" } },
@@ -469,19 +463,79 @@ const app = new Elysia()
     async ({ request, params, body }) => {
       const user = await requireUser(request);
       await teamAccess(params.id, user.id, true);
+      await rateLimit(`team-member:${user.id}`, 10);
       const invited = requireValue(
         await prisma.user.findUnique({ where: { email: body.email.toLowerCase().trim() } }),
         404,
         "No registered user has that email address.",
       );
-      return prisma.teamMember.upsert({
+      const existing = await prisma.teamMember.findUnique({
+        where: { teamId_userId: { teamId: params.id, userId: invited.id } },
+      });
+      const member = await prisma.teamMember.upsert({
         where: { teamId_userId: { teamId: params.id, userId: invited.id } },
         update: {},
         create: { teamId: params.id, userId: invited.id, role: "member" },
       });
+      return { added: !existing, member };
     },
     { body: t.Object({ email: t.String({ format: "email", maxLength: 320 }) }) },
   )
+  .get("/api/teams/:id/members", async ({ request, params }) => {
+    const user = await requireUser(request);
+    await teamAccess(params.id, user.id);
+    const team = requireValue(
+      await prisma.team.findUnique({
+        where: { id: params.id },
+        select: {
+          id: true,
+          name: true,
+          members: {
+            select: {
+              role: true,
+              createdAt: true,
+              user: { select: { id: true, name: true } },
+            },
+            orderBy: [{ role: "asc" }, { createdAt: "asc" }],
+          },
+        },
+      }),
+      404,
+      "Team not found.",
+    );
+    const viewerMembership = await prisma.teamMember.findUniqueOrThrow({
+      where: { teamId_userId: { teamId: team.id, userId: user.id } },
+      select: { role: true },
+    });
+    return {
+      id: team.id,
+      name: team.name,
+      viewerRole: viewerMembership.role,
+      members: team.members.map((member) => ({
+        id: member.user.id,
+        name: member.user.name,
+        role: member.role,
+        isViewer: member.user.id === user.id,
+      })),
+    };
+  })
+  .delete("/api/teams/:id/members/:userId", async ({ request, params }) => {
+    const user = await requireUser(request);
+    await teamAccess(params.id, user.id, true);
+    const membership = requireValue(
+      await prisma.teamMember.findUnique({
+        where: { teamId_userId: { teamId: params.id, userId: params.userId } },
+      }),
+      404,
+      "Team member not found.",
+    );
+    if (membership.role === "owner")
+      throw new PublicError(409, "An owner cannot be removed. Transfer ownership first.");
+    await prisma.teamMember.delete({
+      where: { teamId_userId: { teamId: params.id, userId: params.userId } },
+    });
+    return { removed: true };
+  })
   .get("/api/tasks", async ({ request, query }) => {
     const user = await requireUser(request);
     const limit = Math.min(Number(query.limit ?? 10), 100);
@@ -535,7 +589,10 @@ const app = new Elysia()
           notes: body.notes?.trim() ?? "",
           visualStyle: body.visualStyle ?? "illustration",
           imagePrompt: "",
-          imageStatus: "pending",
+          imageStatus: body.deferImageGeneration ? "failed" : "pending",
+          imageError: body.deferImageGeneration
+            ? "Scenario saved, but image preparation did not finish. Retry image generation."
+            : null,
           shareToken: shareToken(),
           creatorId: user.id,
         },
@@ -902,7 +959,6 @@ const app = new Elysia()
         parsed.data.taskId,
         parsed.data.teamId,
         parsed.data.title,
-        parsed.data.mode,
       );
       return sessionSnapshot(created.id, user.id);
     },
@@ -1172,8 +1228,7 @@ const app = new Elysia()
   )
   .post("/api/sessions/:id/review", async ({ request, params }) => {
     const user = await requireUser(request);
-    const access = await sessionAccess(params.id, user.id, "manage");
-    requireStandardAi(sessionWorkflow(access.session));
+    await sessionAccess(params.id, user.id, "manage");
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
@@ -1658,26 +1713,42 @@ const app = new Elysia()
           "Hazard not found in this session.",
         );
         await tx.hazard.delete({ where: { id: hazard.id } });
+        let deletedAnnotationId: string | null = null;
+        if (
+          hazard.annotationId &&
+          (await tx.hazard.count({
+            where: { sessionId: params.id, annotationId: hazard.annotationId },
+          })) === 0
+        ) {
+          await tx.annotation.delete({ where: { id: hazard.annotationId } });
+          deletedAnnotationId = hazard.annotationId;
+        }
         const revision =
           locked.session.workflowVersion === 2
             ? (await resetTeamCall(tx, params.id)).teamCallRevision
             : null;
-        return { hazard, revision };
+        return { hazard, deletedAnnotationId, revision };
       },
     );
     await publish(params.id, "hazard.deleted", { id: result.hazard.id });
+    if (result.deletedAnnotationId)
+      await publish(params.id, "annotation.deleted", { id: result.deletedAnnotationId });
     if (result.revision) await publishTeamCallReset(params.id, result.revision);
     return { ok: true };
   })
   .post("/api/sessions/:id/hazards/:hazardId/vote", async ({ request, params }) => {
     const user = await requireUser(request);
     const access = await sessionAccess(params.id, user.id, "write");
-    requireV2Stage(sessionStage(access.session), 2, "Reach the focus danger step before voting.");
+    requireV2Stage(
+      sessionStage(access.session),
+      2,
+      "Reach the priority hazard step before voting.",
+    );
     rejectDailyRoute(sessionWorkflow(access.session), "Daily one-danger practice skips voting.");
     const result = await serializable(async (tx) => {
       const locked = await lockedSessionAccess(tx, params.id, user.id, "write", {
         v2Rounds: [2],
-        stageMessage: "Return to the focus danger step before voting.",
+        stageMessage: "Return to the priority hazard step before voting.",
       });
       rejectDailyRoute(sessionWorkflow(locked.session), "Daily one-danger practice skips voting.");
       const hazard = requireValue(
@@ -1715,7 +1786,7 @@ const app = new Elysia()
       requireV2Stage(
         sessionStage(access.session),
         2,
-        "Reach the focus danger step before choosing the focus.",
+        "Reach the priority hazard step before choosing it.",
       );
       rejectDailyRoute(
         workflow,
@@ -1727,7 +1798,7 @@ const app = new Elysia()
         "facilitate",
         {
           v2Rounds: [2],
-          stageMessage: "Return to the focus danger step before choosing the focus.",
+          stageMessage: "Return to the priority hazard step before choosing it.",
         },
         async (tx, locked) => {
           const currentWorkflow = sessionWorkflow(locked.session);
@@ -1746,24 +1817,59 @@ const app = new Elysia()
               : "Hazard not found in this session.",
           );
           if (currentWorkflow.workflowVersion === 2) {
+            const changedIds = [hazard.id];
+            let removedMeasureIds: string[] = [];
+            let removedGoalIds: string[] = [];
             if (body.isKey) {
-              if (
-                !hazard.hazardPoint &&
-                (await tx.hazardPoint.count({ where: { sessionId: params.id } })) >= 2
-              )
-                throw new PublicError(409, "Choose one or two focus dangers.");
+              const previous = await tx.hazardPoint.findMany({
+                where: { sessionId: params.id, hazardId: { not: hazard.id } },
+                select: { hazardId: true },
+              });
+              changedIds.push(...previous.map((point) => point.hazardId));
+              const previousHazardIds = previous.map((point) => point.hazardId);
+              if (previousHazardIds.length) {
+                const oldMeasures = await tx.measure.findMany({
+                  where: { sessionId: params.id, hazardId: { in: previousHazardIds } },
+                  select: { id: true },
+                });
+                removedMeasureIds = oldMeasures.map((measure) => measure.id);
+                const oldGoals = await tx.actionGoal.findMany({
+                  where: { sessionId: params.id },
+                  select: { id: true },
+                });
+                removedGoalIds = oldGoals.map((goal) => goal.id);
+                await tx.actionGoal.deleteMany({ where: { sessionId: params.id } });
+                await tx.measure.deleteMany({
+                  where: { sessionId: params.id, hazardId: { in: previousHazardIds } },
+                });
+              }
+              await tx.hazardPoint.deleteMany({
+                where: { sessionId: params.id, hazardId: { not: hazard.id } },
+              });
               await tx.hazardPoint.upsert({
                 where: { hazardId: hazard.id },
                 update: {},
                 create: { sessionId: params.id, hazardId: hazard.id, createdById: user.id },
               });
             } else {
+              const oldMeasures = await tx.measure.findMany({
+                where: { sessionId: params.id, hazardId: hazard.id },
+                select: { id: true },
+              });
+              removedMeasureIds = oldMeasures.map((measure) => measure.id);
+              const oldGoals = await tx.actionGoal.findMany({
+                where: { sessionId: params.id },
+                select: { id: true },
+              });
+              removedGoalIds = oldGoals.map((goal) => goal.id);
+              await tx.actionGoal.deleteMany({ where: { sessionId: params.id } });
+              await tx.measure.deleteMany({ where: { sessionId: params.id, hazardId: hazard.id } });
               await tx.hazardPoint.deleteMany({
                 where: { sessionId: params.id, hazardId: hazard.id },
               });
             }
             const revision = (await resetTeamCall(tx, params.id)).teamCallRevision;
-            return { ids: [hazard.id], revision };
+            return { ids: changedIds, revision, removedMeasureIds, removedGoalIds };
           }
           if (
             body.isKey &&
@@ -1783,7 +1889,12 @@ const app = new Elysia()
             });
           else if (hazard.hazardPoint)
             await tx.hazardPoint.delete({ where: { hazardId: hazard.id } });
-          return { ids: [hazard.id], revision: null };
+          return {
+            ids: [hazard.id],
+            revision: null,
+            removedMeasureIds: [],
+            removedGoalIds: [],
+          };
         },
       );
       const changedHazardIds = change.ids;
@@ -1791,6 +1902,9 @@ const app = new Elysia()
         [...new Set(changedHazardIds)].map((hazardId) => hazardPayload(params.id, hazardId)),
       );
       for (const hazard of changedHazards) await publish(params.id, "hazard.key-changed", hazard);
+      for (const id of change.removedGoalIds) await publish(params.id, "goal.deleted", { id });
+      for (const id of change.removedMeasureIds)
+        await publish(params.id, "measure.deleted", { id });
       if (change.revision) await publishTeamCallReset(params.id, change.revision);
       return requireValue(
         changedHazards.find((hazard) => hazard.id === params.hazardId),
@@ -1808,7 +1922,7 @@ const app = new Elysia()
       requireV2Stage(
         sessionStage(access.session),
         2,
-        "Reach the focus danger step before rating risk.",
+        "Reach the priority hazard step before rating risk.",
       );
       rejectDailyRoute(
         sessionWorkflow(access.session),
@@ -1818,7 +1932,7 @@ const app = new Elysia()
         params.id,
         user.id,
         "facilitate",
-        { v2Rounds: [2], stageMessage: "Return to the focus danger step before rating risk." },
+        { v2Rounds: [2], stageMessage: "Return to the priority hazard step before rating risk." },
         async (tx, locked) => {
           rejectDailyRoute(
             sessionWorkflow(locked.session),
@@ -1874,7 +1988,7 @@ const app = new Elysia()
         throw new PublicError(
           400,
           workflow.workflowVersion === 2
-            ? "Write one clear practical action."
+            ? "Complete who, what, when, and check."
             : "Please check the countermeasure fields.",
         );
       const input = parsed.data;
@@ -1885,7 +1999,7 @@ const app = new Elysia()
           }),
           400,
           workflow.workflowVersion === 2
-            ? "Choose the focus danger from this session."
+            ? "Choose the priority hazard from this session."
             : "Choose a key hazard from this session.",
         );
         if (isDailyV2(workflow) && (await tx.measure.count({ where: { sessionId: params.id } })))
@@ -1893,6 +2007,13 @@ const app = new Elysia()
             409,
             "Daily one-danger practice allows exactly one practical action.",
           );
+        if (
+          workflow.workflowVersion === 2 &&
+          !isDailyV2(workflow) &&
+          (await tx.measure.count({ where: { sessionId: params.id, hazardId: input.hazardId } })) >=
+            3
+        )
+          throw new PublicError(409, "Basic Four-Round KYT allows 2–3 control actions.");
         const measure = await tx.measure.create({
           data: {
             sessionId: params.id,
@@ -2150,7 +2271,7 @@ const app = new Elysia()
               },
             }),
             400,
-            "Choose an adopted practical action for the focus danger.",
+            "Choose a control action for the priority hazard.",
           );
           const bodyText = input.body ?? buildCommitmentText(measure);
           if (!bodyText)
@@ -2281,7 +2402,7 @@ const app = new Elysia()
               "Team commitment not found in this session.",
             );
             const measureId = input.measureId ?? goal.measureId;
-            if (!measureId) throw new PublicError(400, "Choose the adopted practical action.");
+            if (!measureId) throw new PublicError(400, "Choose one action for the team goal.");
             const measure = requireValue(
               await tx.measure.findFirst({
                 where: {
@@ -2292,7 +2413,7 @@ const app = new Elysia()
                 },
               }),
               400,
-              "Choose an adopted practical action for the focus danger.",
+              "Choose a control action for the priority hazard.",
             );
             const bodyText = input.body ?? goal.body ?? buildCommitmentText(measure);
             if (!bodyText)
@@ -2475,7 +2596,6 @@ const app = new Elysia()
   .post("/api/sessions/:id/ai/measures/:measureId", async ({ request, params }) => {
     const user = await requireUser(request);
     const access = await sessionAccess(params.id, user.id, "write");
-    requireStandardAi(sessionWorkflow(access.session));
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
@@ -2494,7 +2614,11 @@ const app = new Elysia()
       type: "measure_rewrite",
       actorId: user.id,
       lockKey,
-      snapshot: aiInput({ context: { hazard: measure.hazard.body, measure }, itemId: measure.id }),
+      snapshot: aiInput({
+        workflow: sessionWorkflow(access.session),
+        context: { hazard: measure.hazard.body, measure },
+        itemId: measure.id,
+      }),
       expectedV2Round: 3,
     });
     await publish(params.id, "ai.suggestion-pending", {
@@ -2507,14 +2631,13 @@ const app = new Elysia()
   .post("/api/sessions/:id/ai/goals/:goalId", async ({ request, params }) => {
     const user = await requireUser(request);
     const access = await sessionAccess(params.id, user.id, "write");
-    requireStandardAi(sessionWorkflow(access.session));
     await rateLimit(`ai:${user.id}`, 10);
     if (!env.OPENAI_API_KEY)
       throw new PublicError(503, "AI assistance is unavailable because OpenAI is not configured.");
     const goal = requireValue(
       await prisma.actionGoal.findFirst({
         where: { id: params.goalId, sessionId: params.id },
-        include: { measure: true },
+        include: { measure: { include: { hazard: true } } },
       }),
       404,
       "Team goal not found in this session.",
@@ -2526,18 +2649,68 @@ const app = new Elysia()
       type: "goal_rewrite",
       actorId: user.id,
       lockKey,
-      snapshot: aiInput({ context: goal, itemId: goal.id }),
+      snapshot: aiInput({
+        workflow: sessionWorkflow(access.session),
+        context: goal,
+        itemId: goal.id,
+      }),
       expectedV2Round: 4,
     });
     await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: 4, itemId: goal.id });
     return { suggestionId: suggestion.id, status: "pending" };
   })
   .post(
+    "/api/sessions/:id/ai/commitments",
+    async ({ request, params, body }) => {
+      const user = await requireUser(request);
+      const access = await sessionAccess(params.id, user.id, "write");
+      await rateLimit(`ai:${user.id}`, 10);
+      if (!env.OPENAI_API_KEY)
+        throw new PublicError(
+          503,
+          "AI assistance is unavailable because OpenAI is not configured.",
+        );
+      const measure = requireValue(
+        await prisma.measure.findFirst({
+          where: { id: body.measureId, sessionId: params.id, adopted: true },
+          include: { hazard: true },
+        }),
+        404,
+        "Chosen control action not found in this session.",
+      );
+      const lockKey = `review:${params.id}:commitments:${measure.id}`;
+      const suggestion = await enqueueActiveAiSuggestion({
+        sessionId: params.id,
+        round: 4,
+        type: "commitment_candidates",
+        actorId: user.id,
+        lockKey,
+        snapshot: aiInput({
+          workflow: sessionWorkflow(access.session),
+          context: {
+            priorityHazard: measure.hazard,
+            chosenAction: measure,
+            currentDraft: { body: body.goal ?? "", callout: body.callout ?? "" },
+          },
+        }),
+        expectedV2Round: 4,
+      });
+      await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: 4 });
+      return { suggestionId: suggestion.id, status: "pending" };
+    },
+    {
+      body: t.Object({
+        measureId: t.String(),
+        goal: t.Optional(t.String({ maxLength: 1000 })),
+        callout: t.Optional(t.String({ maxLength: 300 })),
+      }),
+    },
+  )
+  .post(
     "/api/sessions/:id/ai/callouts",
     async ({ request, params, body }) => {
       const user = await requireUser(request);
       const access = await sessionAccess(params.id, user.id, "write");
-      requireStandardAi(sessionWorkflow(access.session));
       await rateLimit(`ai:${user.id}`, 10);
       if (!env.OPENAI_API_KEY)
         throw new PublicError(
@@ -2551,7 +2724,7 @@ const app = new Elysia()
         type: "callout_candidates",
         actorId: user.id,
         lockKey,
-        snapshot: aiInput({ context: body }),
+        snapshot: aiInput({ workflow: sessionWorkflow(access.session), context: body }),
         expectedV2Round: 4,
       });
       await publish(params.id, "ai.suggestion-pending", { key: lockKey, round: 4 });
@@ -2774,7 +2947,6 @@ const app = new Elysia()
         task.id,
         body.teamId,
         `${source.title} — worked example`,
-        "standard",
       );
       const answers = source.modelAnswers as {
         hazards: string[];

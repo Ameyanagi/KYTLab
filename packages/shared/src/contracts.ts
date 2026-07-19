@@ -151,7 +151,7 @@ export const sessionCreateSchema = z
     taskId: idSchema,
     teamId: idSchema,
     title: z.string().trim().min(1).max(200).optional(),
-    mode: sessionModeSchema.default("standard"),
+    mode: z.literal("standard").default("standard"),
   })
   .strict();
 

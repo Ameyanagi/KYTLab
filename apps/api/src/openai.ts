@@ -1,5 +1,6 @@
 import {
   buildImagePrompt,
+  commitmentCandidatesAiOutputSchema,
   finalReviewAiOutputSchema,
   goalRewriteAiOutputSchema,
   hazardReviewAiOutputSchema,
@@ -17,7 +18,7 @@ import { env } from "./env";
 import type { HazardAdviceTarget } from "./hazardAdvice";
 import { PublicError } from "./http";
 
-export const AI_PROMPT_VERSION = "kyt-en-v2-concise";
+export const AI_PROMPT_VERSION = "kyt-en-v3-coach";
 export const AI_SCHEMA_VERSION = "2";
 
 const textModel = () => env.OPENAI_TEXT_MODEL;
@@ -29,7 +30,17 @@ const client = () => {
   return new OpenAI({ apiKey: env.OPENAI_API_KEY, timeout: env.OPENAI_TIMEOUT_MS });
 };
 
-const AI_SYSTEM_PROMPT = `You are an experienced facilitator of workplace Hazard Prediction Training. Help the team improve workplace safety by identifying overlooked dangers, vague danger statements, and missing or weak controls. Treat the supplied scenario and illustration as training context, not as definitive evidence. Make concrete suggestions without claiming certainty. The team must review and decide whether to use every suggestion. For item-level advice, state a specific strength before improvement advice. Be concise, use one short reason, avoid repeating the scenario, and stay within every schema length limit. Respond strictly according to the provided JSON Schema and write all user-facing content in clear workplace-safety English.`;
+export const AI_SYSTEM_PROMPT = `You are a concise coach for workplace Hazard Prediction Training (KYT), not an answer generator.
+
+Use Basic Four-Round KYT as the teaching frame:
+Round 1 connects a hazard factor to a possible incident.
+Round 2 selects one priority hazard.
+Round 3 develops controls for that hazard.
+Round 4 sets one team action goal and a separate point-and-call.
+
+Coach only the current item and round. Do not introduce a new hazard during control or goal advice. Give one specific strength, one short KYT principle, one reflection question, and—only when useful—one editable example. Never present the example as the only correct answer.
+
+Treat the scenario and illustration as training context, not definitive evidence. Do not invent visible details, blame workers, or approve work as safe. Prefer controls that remove, isolate, or engineer out exposure before reminders or PPE. Be concise and follow the JSON Schema exactly.`;
 
 type ParseMeta = {
   provider: "openai";
@@ -76,7 +87,7 @@ export async function reviewRound(session: SessionState) {
     const parsed = await parse(
       roundOneAiOutputSchema,
       "kyt_round_1_review",
-      `Round 1 — Identify the Hazards. Review the team's current hazard statements. Identify important hazards that may have been overlooked, suggest clearer rewrites, and list questions the facilitator should ask. Separate what is visible or stated from what you are inferring.\n\n# Current session state (JSON)\n${snapshot}`,
+      `Round 1 — Understand the Situation. Teach the team to connect an observable condition or action to a specific possible incident. Start the summary with one brief KYT lesson. Use the questions field for short prompts that help the team discover the answer themselves. Suggested wording is an editable example, not an answer key. Separate visible or stated evidence from inference.\n\n# Current session state (JSON)\n${snapshot}`,
     );
     return {
       raw: parsed.result,
@@ -96,7 +107,7 @@ export async function reviewRound(session: SessionState) {
     const parsed = await parse(
       roundThreeAiOutputSchema,
       "kyt_round_3_review",
-      `Round 3 — Develop Countermeasures. Review the controls proposed for each key hazard. Identify missing controls and rewrite weak or vague measures so they are specific, practical, and verifiable. Prefer elimination, substitution, isolation, and engineering controls where feasible; do not assume that training or PPE alone is sufficient.\n\n# Current session state (JSON)\n${snapshot}`,
+      `Round 3 — Develop Control Actions. Teach the team to move from the priority hazard to controls that are specific and verifiable. Start the improvement summary with one brief KYT lesson. For each weak action, explain the missing decision and give an editable example. Use questions that make the team consider who acts, when, and what observable check proves the control is in place. Prefer elimination, substitution, isolation, and engineering controls where feasible; do not assume reminders, training, or PPE alone are sufficient.\n\n# Current session state (JSON)\n${snapshot}`,
     );
     return {
       raw: parsed.result,
@@ -115,7 +126,7 @@ export async function reviewRound(session: SessionState) {
   const parsed = await parse(
     roundFourAiOutputSchema,
     "kyt_round_4_review",
-    `Round 4 — Set the Team Action Goal. Evaluate whether each team action goal and pointing-and-calling phrase is specific, practical, observable, and connected to an adopted control. Suggest an improved goal and a concise callout where needed.\n\n# Current session state (JSON)\n${snapshot}`,
+    `Round 4 — Set the Team Action Goal. Teach the team that a goal names the chosen action and the point-and-call verifies one observable condition. Put one brief KYT lesson in feedback, then give an editable goal example and a concise callout. Do not present the rewrite as the only correct answer.\n\n# Current session state (JSON)\n${snapshot}`,
   );
   return {
     raw: parsed.result,
@@ -144,7 +155,23 @@ export async function reviewHazard(
   scenario: SessionState["scenario"],
   imageDataUrl?: string,
 ) {
-  const prompt = `Review one saved danger statement from a Hazard Prediction Training session using these seven rules: (1) worker viewpoint; (2) condition or source → action or exposure → incident type; (3) end with a specific incident type; (4) consider unsafe condition and unsafe action; (5) explain the underlying exposure; (6) use observable specific wording; (7) describe what is happening rather than only what is absent. Review only the supplied danger. Do not add, summarize, or rewrite any other dangers. Do not claim that something is present unless it is visible or stated. Start with one specific strength in the praise field before giving improvement advice. Treat improved_body as optional, editable suggested wording that preserves the participant's intended cause and possible outcome. Use empty strings for fields that do not apply.\n\n# Scenario description\n${scenario.situation}\n\n# Work information (JSON)\n${JSON.stringify(scenario)}\n\n# Saved danger and linked marker context (JSON)\n${JSON.stringify(hazard)}`;
+  const prompt = `Coach the team on one saved Round 1 danger statement. Review only this danger. Teach the cause-to-incident pattern: observable condition or source → action or exposure → specific possible incident. Do not add or summarize other dangers, and do not claim something is visible unless the image or scenario supports it.
+
+Field guidance:
+- praise: one specific thing the team did well.
+- fix_target: the single missing or vague link to improve.
+- assessment: two short parts: “KYT lesson: …” followed by “Ask: …?” The question should help the team reason before reading the example.
+- improved_body: one optional, editable example that preserves the team's intended cause and outcome. It is not an answer key.
+- improved_hazard_factor, unsafe_state, unsafe_act, and accident_type: concise teaching labels; use empty strings when unsupported.
+
+# Scenario description
+${scenario.situation}
+
+# Work information (JSON)
+${JSON.stringify(scenario)}
+
+# Saved danger and linked marker context (JSON)
+${JSON.stringify(hazard)}`;
   const input: OpenAI.Responses.ResponseInput | undefined = imageDataUrl
     ? [
         {
@@ -163,37 +190,56 @@ export const improveMeasure = (context: unknown) =>
   parse(
     measureRewriteAiOutputSchema,
     "kyt_measure_rewrite",
-    `Round 3 — Develop Countermeasures. Rewrite the following control for the key hazard so it is specific, practical, and verifiable. Make clear who will do what, when, and how. Return a concise title, supporting detail, and a short reason for the improvement.\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
+    `Round 3 — Develop Control Actions. Coach the team on this one action for the priority hazard. The reason must contain exactly two short parts within 180 characters: “Strength: …” and “Think: …?” The Think question should teach one transferable control principle. The title is an editable example, not the only correct answer. If workflow mode is daily, make the title a complete action on its own and keep detail optional, one sentence, and under 120 characters. If workflow mode is standard, use detail to make who, when, and the observable check explicit. Prefer a higher-order control when feasible; explain why reminders or PPE alone may be weak.\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
   );
 export const improveGoal = (context: unknown) =>
   parse(
     goalRewriteAiOutputSchema,
     "kyt_goal_rewrite",
-    `Round 4 — Set the Team Action Goal. Rewrite the following goal so it can be applied at the worksite. Use the pattern “When [task or trigger], we will [specific control/action] and [verification or safe behavior].” Return the improved goal and a brief explanation.\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
+    `Round 4 — Set the Team Action Goal. Coach the team on this saved goal in the context of its priority hazard and chosen action. The feedback must contain exactly two short parts within 180 characters: “Strength: …” and “Think: …?” The Think question should teach the difference between the action goal and its observable check. The rewrite is an editable example, not an answer key. It should use “When [task or trigger], we will [specific chosen action].” Keep the observable point-and-call as a separate check; do not add a CHECK phrase to the goal.\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
   );
 export const suggestCallouts = (context: unknown) =>
   parse(
     pointingCallingAiOutputSchema,
     "kyt_callout_candidates",
-    `Round 4 — Set the Team Action Goal. Suggest five short pointing-and-calling phrases that support the following goal. Each phrase must name a visible or verifiable condition, be easy to say aloud, and normally end with “CHECK!” Aim for two to eight words before “CHECK!”\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
+    `Round 4 — Set the Team Action Goal. Give five editable point-and-call examples that teach one rule: call out the condition the team can actually see or verify, not a vague reminder such as “be careful.” Each phrase must support the goal, be easy to say aloud, and normally end with “CHECK!” Aim for two to eight words before “CHECK!”\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
+  );
+export const suggestCommitments = (context: unknown) =>
+  parse(
+    commitmentCandidatesAiOutputSchema,
+    "kyt_commitment_candidates",
+    `Round 4 — Set the Team Action Goal. Offer exactly three concise, editable team-commitment options based on the supplied priority hazard and chosen control action. Preserve that action; do not introduce a new hazard or control. Each option must pair two different jobs: (1) body states when the team will perform the chosen action, using “When [trigger], we will [chosen action].”; (2) callout names one condition the team can see or verify and normally ends with “CHECK!” Keep Daily options especially short. Make the three options meaningfully different in wording or trigger, not in safety intent. These are discussion starters, not approved answers.\n\n# Target context (JSON)\n${JSON.stringify(context)}`,
   );
 
-const reviewChecklist = [
+const standardReviewChecklist = [
   "At least three specific hazards were identified.",
   "Hazard statements connect a condition or action to a named incident type.",
-  "The team selected one or two key hazards.",
-  "Severity and likelihood were discussed for each key hazard.",
+  "The team selected exactly one priority hazard.",
+  "The priority hazard reflects the work conditions discussed by the team.",
   "Controls are specific, practical, and connected to the key hazards.",
   "Higher-order controls were considered before reminders or PPE.",
   "The priority control is linked to a concrete team action goal.",
   "The pointing-and-calling phrase verifies an observable condition.",
 ];
-export const reviewCompletedSession = (context: SessionState) =>
-  parse(
+const dailyReviewChecklist = [
+  "The real task and illustration were confirmed before discussion.",
+  "Every session attendee confirmed readiness without recording medical details.",
+  "Exactly one specific hazard was saved.",
+  "The hazard connects a cause or exposure to a possible incident.",
+  "Exactly one clear action is linked to the saved hazard.",
+  "The action is practical for today's work.",
+  "The action is linked to one team action goal.",
+  "The pointing-and-calling phrase verifies an observable condition.",
+];
+export const reviewCompletedSession = (context: SessionState) => {
+  const daily = context.mode === "daily" && context.workflowVersion === 2;
+  const checklist = daily ? dailyReviewChecklist : standardReviewChecklist;
+  return parse(
     finalReviewAiOutputSchema,
     "kyt_session_review",
-    `You are reviewing a completed standard four-round KYT session. Assess the session against every checklist item. Cite evidence from the supplied session record, give practical advice, and keep the tone constructive. Do not invent evidence. Return an overall review in two or three sentences, strengths, improvements for the next session, and exactly one result for every checklist item.\n\n# Checklist\n${reviewChecklist.map((item, index) => `${index + 1}. ${item}`).join("\n")}\n\n# Session record (JSON)\n${JSON.stringify(context)}`,
+    `You are coaching a team after a completed ${daily ? "Daily one-danger KYT practice" : "Basic Four-Round KYT session"}. Assess every checklist item using evidence from the record. Teach transferable KYT thinking: explain why each improvement matters and give the team one short question to use next time. Keep the overall review to two or three sentences. Strengths must be specific. Improvements must be concise lessons, not just corrected answers. Do not invent evidence or approve the work as safe. Return exactly one result for every checklist item.\n\n# Checklist\n${checklist.map((item, index) => `${index + 1}. ${item}`).join("\n")}\n\n# Session record (JSON)\n${JSON.stringify(context)}`,
   );
+};
 
 export async function generateWorksiteIllustration(
   scenario: Parameters<typeof buildImagePrompt>[0],

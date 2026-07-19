@@ -1,6 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { PrismaClient } from "@prisma/client";
 
 const seriousAccessibilityViolations = async (page: Page) => {
   const results = await new AxeBuilder({ page })
@@ -36,31 +35,16 @@ async function createWorkedSession(page: Page) {
     measures: Array<{ adopted: boolean }>;
   };
   expect(session.measures.filter((measure) => measure.adopted)).toHaveLength(1);
-  const prisma = new PrismaClient();
-  try {
-    await prisma.kytSession.update({
-      where: { id: session.id },
-      data: { workflowVersion: 1 },
-    });
-  } finally {
-    await prisma.$disconnect();
-  }
-  const me = await (await page.request.get("/api/me")).json();
-  const health = await page.request.put(
-    `/api/sessions/${session.id}/preparation/health/${me.user.id}`,
-    { data: { fitForWork: true, ready: true } },
-  );
-  expect(health.ok()).toBeTruthy();
-  return session;
+  return { ...session, teamId: team.id };
 }
 
 test("presents an accessible English Field Guide landing page", async ({ page }) => {
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "See the work. Predict the risk. Act together." }),
+    page.getByRole("heading", { name: "See the work. Anticipate danger. Act together." }),
   ).toBeVisible();
   await expect(page.getByAltText(/Realistic warehouse worksite/)).toBeVisible();
-  await expect(page.getByText(/Collaborative Hazard Prediction Training \(KYT\)/)).toBeVisible();
+  await expect(page.getByText(/Kiken Yochi Training/)).toBeVisible();
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
 });
 
@@ -71,34 +55,36 @@ test("supports the authenticated four-round facilitator workspace", async ({ pag
   await expect(page.getByRole("heading", { name: "Set the team action goal" })).toBeVisible();
   await expect(page.getByText("IV", { exact: true })).toHaveCount(0);
 
-  await page.getByRole("button", { name: /Round 1: Identify the hazards/i }).click();
-  const markerAction = page.getByRole("button", { name: "Place center marker" });
-  await markerAction.focus();
-  await markerAction.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Hazard at this marker" })).toBeVisible();
-  await page.keyboard.press("Escape");
-
-  await page.getByRole("button", { name: /Round 2: Select the key hazards/i }).click();
-  await expect(page.getByText("IV", { exact: true })).toBeVisible();
-  await expect(page.locator(".risk-badge.critical")).toContainText("Critical");
-
-  await page.getByRole("button", { name: /Round 4: Set the team action goal/i }).click();
+  await page.getByRole("button", { name: /Review: Understand the situation/i }).click();
+  await expect(page.getByText("Reviewing saved work", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Return to live step", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Return to live step", exact: true }).click();
   await page.getByRole("button", { name: "Start the team call" }).click();
   const teamCall = page.getByRole("dialog", { name: "Point, call, verify" });
   await expect(teamCall).toBeVisible();
-  await page.getByRole("button", { name: "Call complete · Next" }).click();
+  await page.getByRole("button", { name: "Commitment read · Start pointing" }).click();
   await expect(teamCall.getByText("Travel route clear — CHECK!", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Call complete · Next" }).click();
+  await page.getByRole("button", { name: "First call done · Repeat" }).click();
+  await expect(teamCall.getByText("Travel route clear — CHECK!", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Second call done · Final repeat" }).click();
+  await expect(teamCall.getByText("Travel route clear — CHECK!", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Third call done · Check understanding" }).click();
   await expect(
-    page.getByText("Work safely, zero incidents — CHECK!", { exact: true }),
+    teamCall.getByText("Does everyone understand what we will do, check, and say?", {
+      exact: true,
+    }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Finish team call" }).click();
+  await teamCall.getByRole("checkbox", { name: /Field Guide Facilitator/ }).check();
+  await page.getByRole("button", { name: "Confirm team call complete" }).click();
+  await expect(teamCall).toBeHidden();
 
   const popupPromise = page.waitForEvent("popup");
   await page.getByRole("button", { name: "Report" }).click();
   const report = await popupPromise;
   await expect(report.getByRole("heading", { name: session.title, level: 1 })).toBeVisible();
-  await expect(report.getByRole("heading", { name: /Develop countermeasures/ })).toBeVisible();
+  await expect(report.getByRole("heading", { name: /Develop control actions/ })).toBeVisible();
   await report.close();
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
 });
@@ -107,11 +93,32 @@ test("keeps core actions usable on a compact viewport", async ({ page }) => {
   const session = await createWorkedSession(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/sessions/${session.id}`);
-  await expect(page.getByRole("button", { name: "Activities" })).toBeVisible();
+  const activitiesTab = page.getByRole("tab", { name: "Activities" });
+  const illustrationTab = page.getByRole("tab", { name: "Illustration" });
+  await expect(activitiesTab).toBeVisible();
+  await activitiesTab.focus();
+  await activitiesTab.press("ArrowLeft");
+  await expect(illustrationTab).toBeFocused();
+  await expect(illustrationTab).toHaveAttribute("aria-selected", "true");
+  await illustrationTab.press("End");
+  await expect(activitiesTab).toBeFocused();
   await page.getByRole("button", { name: "Open session menu" }).click();
   await expect(page.getByRole("button", { name: "Invite team" })).toBeVisible();
   await page.getByRole("button", { name: "Invite team" }).click();
   await expect(page.getByRole("dialog", { name: "Invite your team" })).toBeVisible();
   await page.keyboard.press("Escape");
+  expect(await seriousAccessibilityViolations(page)).toEqual([]);
+});
+
+test("lets a signed-in member check the team roster without exposing email", async ({ page }) => {
+  await createWorkedSession(page);
+  await page.goto("/dashboard");
+  await page.getByRole("button", { name: "View members of Field Guide Safety Team" }).click();
+  const roster = page.getByRole("dialog", { name: "Field Guide Safety Team" });
+  await expect(roster).toBeVisible();
+  await expect(roster.getByText("Field Guide Facilitator", { exact: true })).toBeVisible();
+  await expect(roster.getByText("You", { exact: true })).toBeVisible();
+  await expect(roster.getByText("Owner", { exact: true })).toBeVisible();
+  await expect(roster).not.toContainText("@example.com");
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
 });

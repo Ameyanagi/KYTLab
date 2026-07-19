@@ -135,6 +135,31 @@ test("derives identity server-side and enforces owner and facilitator roles", as
     ).status(),
   ).toBe(403);
 
+  const addThird = await owner.request.post(`/api/teams/${team.id}/members`, {
+    data: { email: third.email },
+  });
+  expect(addThird.ok(), await addThird.text()).toBeTruthy();
+  const rosterResponse = await member.request.get(`/api/teams/${team.id}/members`);
+  expect(rosterResponse.ok(), await rosterResponse.text()).toBeTruthy();
+  const roster = await rosterResponse.json();
+  expect(roster.viewerRole).toBe("member");
+  expect(roster.members).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: owner.user.id, role: "owner" }),
+      expect.objectContaining({ id: member.user.id, role: "member", isViewer: true }),
+      expect.objectContaining({ id: third.user.id, role: "member" }),
+    ]),
+  );
+  expect(JSON.stringify(roster)).not.toContain("@example.com");
+  expect(
+    (await member.request.delete(`/api/teams/${team.id}/members/${third.user.id}`)).status(),
+  ).toBe(403);
+  const removeThird = await owner.request.delete(`/api/teams/${team.id}/members/${third.user.id}`);
+  expect(removeThird.ok(), await removeThird.text()).toBeTruthy();
+  expect(
+    (await owner.request.delete(`/api/teams/${team.id}/members/${owner.user.id}`)).status(),
+  ).toBe(409);
+
   const tasks = await owner.request.get("/api/tasks");
   const ownerTask = (await tasks.json()).items[0];
   for (const operation of [

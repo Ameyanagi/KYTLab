@@ -70,7 +70,7 @@ test("supports signup, logout, and a fresh password login through the UI", async
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(
     page.getByRole("heading", {
-      name: "See the work. Predict the risk. Act together.",
+      name: "See the work. Anticipate danger. Act together.",
     }),
   ).toBeVisible();
   expect((await page.request.get("/api/me")).status()).toBe(401);

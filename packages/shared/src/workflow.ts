@@ -120,11 +120,11 @@ const legacyLabels: Record<Round, string> = {
 };
 
 const standardV2Labels: Record<Round, string> = {
-  0: "Prepare",
-  1: "Find dangers",
-  2: "Choose focus",
-  3: "Plan practical actions",
-  4: "Team commitment",
+  0: "Preparation",
+  1: "Understand the situation",
+  2: "Identify the priority hazard",
+  3: "Develop control actions",
+  4: "Set the team action goal",
 };
 
 const dailyV2Labels: Record<Round, string> = {
@@ -199,7 +199,12 @@ export function isCompleteDangerSentence(hazard: Hazard) {
 export const isCompleteStructuredHazard = isCompleteDangerSentence;
 
 export function isCompletePracticalAction(measure: Measure) {
-  return Boolean(compact(measure.title));
+  return Boolean(
+    compact(measure.owner) &&
+      compact(measure.title) &&
+      compact(measure.timing) &&
+      compact(measure.verification),
+  );
 }
 
 function standardV2HazardGate(session: SessionState): WorkflowGate {
@@ -211,40 +216,46 @@ function standardV2HazardGate(session: SessionState): WorkflowGate {
   return { allowed: true };
 }
 
-function focusHazardGate(session: SessionState, requireRisk: boolean): WorkflowGate {
+function focusHazardGate(session: SessionState): WorkflowGate {
   const focusHazards = session.hazards.filter((hazard) => hazard.isKey);
-  if (
-    focusHazards.length < 1 ||
-    focusHazards.length > 2 ||
-    focusHazards.some((hazard) => !isCompleteDangerSentence(hazard))
-  )
+  if (focusHazards.length !== 1 || focusHazards.some((hazard) => !isCompleteDangerSentence(hazard)))
     return {
       allowed: false,
-      reason: "Choose one or two complete focus dangers before continuing.",
+      reason: "Choose exactly one complete priority hazard.",
     };
-  if (requireRisk && focusHazards.some((hazard) => !hazard.severity || !hazard.likelihood))
-    return { allowed: false, reason: "Rate every focus danger before continuing." };
   return { allowed: true };
 }
 
 function standardV2ActionGate(session: SessionState): WorkflowGate {
   const status = getV2ActionStatus(session, "standard");
-  if (!status.hasRequiredCount)
-    return { allowed: false, reason: "Save a practical action for every focus danger." };
+  if (!status.hasRequiredNumber)
+    return { allowed: false, reason: "Save 2–3 control actions for the priority hazard." };
+  if (!status.hasTitles)
+    return { allowed: false, reason: "State what each control action will do." };
+  if (!status.hasOwners)
+    return { allowed: false, reason: "Assign an owner to each control action." };
+  if (!status.hasTimings)
+    return { allowed: false, reason: "Set the timing for each control action." };
+  if (!status.hasVerifications)
+    return { allowed: false, reason: "Define how each control action will be verified." };
   if (!status.hasRequiredAdoption)
-    return { allowed: false, reason: "Adopt a practical action for every focus danger." };
+    return { allowed: false, reason: "Choose one control action for the team goal." };
   return { allowed: true };
 }
 
 function dailyV2HazardGate(session: SessionState): WorkflowGate {
   if (session.hazards.length !== 1 || !isCompleteDangerSentence(session.hazards[0]))
     return { allowed: false, reason: "Save exactly one complete danger sentence." };
-  return focusHazardGate(session, false);
+  return focusHazardGate(session);
 }
 
 function dailyV2ActionGate(session: SessionState): WorkflowGate {
-  if (!getV2ActionStatus(session, "daily").allowed)
-    return { allowed: false, reason: "Save and choose exactly one complete practical action." };
+  const status = getV2ActionStatus(session, "daily");
+  if (!status.hasRequiredNumber)
+    return { allowed: false, reason: "Save exactly one control action." };
+  if (!status.hasTitles)
+    return { allowed: false, reason: "State what the control action will do." };
+  if (!status.hasRequiredAdoption) return { allowed: false, reason: "Choose the control action." };
   return { allowed: true };
 }
 
@@ -252,25 +263,44 @@ function getV2ActionStatus(session: SessionState, mode: SessionMode) {
   const focuses = session.hazards.filter((hazard) => hazard.isKey);
   const focusIds = new Set(focuses.map((focus) => focus.id));
   const focusActions = session.measures.filter((measure) => focusIds.has(measure.hazardId));
-  const completeActions = focusActions.filter(isCompletePracticalAction);
+  const completeActions = focusActions.filter((measure) =>
+    mode === "daily" ? Boolean(compact(measure.title)) : isCompletePracticalAction(measure),
+  );
+  const requiredActionCount = mode === "daily" ? 1 : 2;
+  const hasRequiredNumber =
+    focuses.length === 1 &&
+    (mode === "daily"
+      ? session.measures.length === 1 && focusActions.length === 1
+      : focusActions.length >= 2 && focusActions.length <= 3);
+  const hasTitles =
+    focusActions.length >= requiredActionCount &&
+    focusActions.every((measure) => Boolean(compact(measure.title)));
+  const hasOwners =
+    mode === "daily" ||
+    (focusActions.length >= requiredActionCount &&
+      focusActions.every((measure) => Boolean(compact(measure.owner))));
+  const hasTimings =
+    mode === "daily" ||
+    (focusActions.length >= requiredActionCount &&
+      focusActions.every((measure) => Boolean(compact(measure.timing))));
+  const hasVerifications =
+    mode === "daily" ||
+    (focusActions.length >= requiredActionCount &&
+      focusActions.every((measure) => Boolean(compact(measure.verification))));
   const hasRequiredCount =
-    mode === "daily"
-      ? session.measures.length === 1 && focusActions.length === 1 && completeActions.length === 1
-      : focuses.length > 0 &&
-        focuses.every((focus) => completeActions.some((measure) => measure.hazardId === focus.id));
+    hasRequiredNumber && hasTitles && hasOwners && hasTimings && hasVerifications;
   const adoptedFocusActions = completeActions.filter((measure) => measure.adopted);
-  const hasRequiredAdoption =
-    mode === "daily"
-      ? adoptedFocusActions.length === 1
-      : focuses.length > 0 &&
-        focuses.every((focus) =>
-          adoptedFocusActions.some((measure) => measure.hazardId === focus.id),
-        );
+  const hasRequiredAdoption = hasRequiredCount && adoptedFocusActions.length === 1;
   return {
     focus: focuses[0],
     focuses,
     focusActions,
     completeActions,
+    hasRequiredNumber,
+    hasTitles,
+    hasOwners,
+    hasTimings,
+    hasVerifications,
     hasRequiredCount,
     hasRequiredAdoption,
     allowed: hasRequiredCount && hasRequiredAdoption,
@@ -296,7 +326,7 @@ function v2GateForRound(session: SessionState, target: Round): WorkflowGate {
   const hazardGate = standardV2HazardGate(session);
   if (!hazardGate.allowed) return hazardGate;
   if (target === 2) return { allowed: true };
-  const focusGate = focusHazardGate(session, true);
+  const focusGate = focusHazardGate(session);
   if (!focusGate.allowed) return focusGate;
   if (target === 3) return { allowed: true };
   return standardV2ActionGate(session);
@@ -315,6 +345,10 @@ function v2PrimaryGoalGate(session: SessionState): WorkflowGate {
   if (primaryGoals.length !== 1 || session.goals.length !== 1 || !compact(primaryGoals[0].body))
     return { allowed: false, reason: "Save exactly one team commitment." };
   const primary = primaryGoals[0];
+  const isEligibleAction = (measure: Measure) =>
+    (session.mode ?? "standard") === "daily"
+      ? Boolean(compact(measure.title))
+      : isCompletePracticalAction(measure);
   const focusIds = new Set(
     session.hazards.filter((hazard) => hazard.isKey).map((hazard) => hazard.id),
   );
@@ -326,12 +360,12 @@ function v2PrimaryGoalGate(session: SessionState): WorkflowGate {
         measure.id === primary.measureId &&
         focusIds.has(measure.hazardId) &&
         measure.adopted &&
-        isCompletePracticalAction(measure),
+        isEligibleAction(measure),
     )
   )
     return { allowed: false, reason: "Link the team commitment to the chosen practical action." };
   if (!isValidCheckCall(primary.callout))
-    return { allowed: false, reason: "Save a clear point-and-say phrase ending in — CHECK!" };
+    return { allowed: false, reason: "Save a clear point-and-call ending in — CHECK!" };
   if (!session.teamCallCompletedAt)
     return { allowed: false, reason: "Complete and confirm the three-repeat team call." };
   return { allowed: true };
@@ -367,7 +401,6 @@ export type FeedbackCriterion =
   | "outcome"
   | "sentence"
   | "focus"
-  | "risk"
   | "who"
   | "action"
   | "timing"
@@ -411,49 +444,48 @@ export function getDeterministicFeedback(session: SessionState): WorkflowFeedbac
           : session.hazards.filter(isCompleteDangerSentence).length >= requiredDangers,
       strength: "You saved clear danger sentences.",
       message: `Save ${requiredDangers === 1 ? "one danger sentence" : `at least ${requiredDangers} danger sentences`}.`,
-      example: "The blocked view could lead to a collision.",
+      example: "Because the route is obstructed, a person could trip and fall.",
     },
     {
       criterion: "focus",
-      met:
-        mode === "daily"
-          ? focuses.length === 1 && isCompleteDangerSentence(focuses[0])
-          : focuses.length >= 1 && focuses.length <= 2 && focuses.every(isCompleteDangerSentence),
-      strength: "You chose the focus danger.",
-      message:
-        mode === "daily" ? "Choose today's focus danger." : "Choose one or two focus dangers.",
+      met: focuses.length === 1 && isCompleteDangerSentence(focuses[0]),
+      strength: "You chose the priority hazard.",
+      message: mode === "daily" ? "Choose today's priority hazard." : "Choose one priority hazard.",
+    },
+    {
+      criterion: "action",
+      met: actionStatus.hasRequiredNumber && actionStatus.hasTitles,
+      strength: "You defined the control actions.",
+      message: mode === "daily" ? "Save one control action." : "Save 2–3 control actions.",
+      example: "Stop the task and isolate the hazard before work continues.",
     },
     ...(mode === "standard"
       ? [
           {
-            criterion: "risk" as const,
-            met:
-              focuses.length >= 1 &&
-              focuses.length <= 2 &&
-              focuses.every((focus) => Boolean(focus.severity && focus.likelihood)),
-            strength: "You rated every focus danger.",
-            message: "Rate every focus danger.",
+            criterion: "who" as const,
+            met: actionStatus.hasOwners,
+            strength: "Each action has an owner.",
+            message: "Assign an owner to each action.",
+          },
+          {
+            criterion: "timing" as const,
+            met: actionStatus.hasTimings,
+            strength: "Each action has a time.",
+            message: "Set when each action will happen.",
+          },
+          {
+            criterion: "verification" as const,
+            met: actionStatus.hasVerifications,
+            strength: "Each action can be verified.",
+            message: "State how each action will be verified.",
           },
         ]
       : []),
     {
-      criterion: "action",
-      met: actionStatus.hasRequiredCount,
-      strength: "You saved practical actions.",
-      message:
-        mode === "daily"
-          ? "Save one practical action."
-          : "Save a practical action for every focus danger.",
-      example: "Stop the forklift and use a spotter.",
-    },
-    {
       criterion: "priority",
       met: actionStatus.hasRequiredAdoption,
-      strength: "You adopted the practical actions.",
-      message:
-        mode === "daily"
-          ? "Adopt the practical action."
-          : "Adopt a practical action for every focus danger.",
+      strength: "You chose the action for the team goal.",
+      message: "Choose one action for the team goal.",
     },
     {
       criterion: "commitment",
@@ -461,21 +493,21 @@ export function getDeterministicFeedback(session: SessionState): WorkflowFeedbac
         primaryGoals.length === 1 &&
         session.goals.length === 1 &&
         Boolean(compact(primary?.body) && linkedCommitment),
-      strength: "You linked the team commitment to an adopted action.",
-      message: "Link the team commitment to an adopted practical action.",
+      strength: "Your team goal uses the chosen action.",
+      message: "Save one team goal using the chosen action.",
     },
     {
       criterion: "call",
       met: Boolean(primary && isValidCheckCall(primary.callout)),
       strength: "You saved a clear CHECK! call.",
-      message: "Write a short, observable point-and-say phrase ending in — CHECK!",
+      message: "Write a short, observable point-and-call ending in — CHECK!",
       example: "Travel route clear — CHECK!",
     },
     {
       criterion: "completed-call",
       met: Boolean(session.teamCallCompletedAt),
       strength: "You completed the three-repeat team call.",
-      message: "Repeat the point-and-say phrase three times, then confirm the team call.",
+      message: "Repeat the point-and-call three times, then confirm the team call.",
     },
   ];
 

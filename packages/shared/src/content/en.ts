@@ -1,16 +1,15 @@
 import type { SessionMode, WorkflowVersion } from "../contracts";
 
 const product = {
-  introduction: "KYTLab supports Hazard Prediction Training.",
+  introduction: "KYTLab guides teams through Basic Four-Round KYT.",
   disclaimer:
     "KYTLab supports guided safety training. It does not replace a task-specific risk assessment, safe work procedure, trained supervision, or applicable legal and workplace requirements. The team must check all AI-generated content before use.",
 } as const;
 
 const modes = {
   standard: {
-    title: "Standard training",
-    description:
-      "Find several dangers, choose one focus, plan practical actions, and make a team commitment.",
+    title: "Basic Four-Round KYT",
+    description: "Find hazards, choose one priority, define controls, and set a team goal.",
   },
   daily: {
     title: "Daily one-danger practice",
@@ -21,7 +20,7 @@ const modes = {
 const feedback = {
   strengthsTitle: "What you did well",
   nextDecisionTitle: "Next decision",
-  optionalAiTitle: "Optional AI advice",
+  optionalAiTitle: "Optional KYT coach",
   completionNote: "The training steps are complete. This does not approve the work as safe.",
 } as const;
 
@@ -116,36 +115,36 @@ const standardV2Rounds = {
   0: {
     eyebrow: "Preparation",
     title: "Confirm the work",
-    question: "Is the illustration accurate enough, and is everyone fit and ready?",
+    question: "Is the task accurate, and is everyone ready?",
   },
   1: {
-    eyebrow: "Step 1",
-    title: "Find dangers",
-    question: "What could go wrong here?",
+    eyebrow: "Round 1",
+    title: "Understand the situation",
+    question: "What hazards are hidden here?",
   },
   2: {
-    eyebrow: "Step 2",
-    title: "Choose focus",
-    question: "Which one or two dangers matter most?",
+    eyebrow: "Round 2",
+    title: "Identify the priority hazard",
+    question: "Which hazard matters most?",
   },
   3: {
-    eyebrow: "Step 3",
-    title: "Plan practical actions",
-    question: "What will we do?",
+    eyebrow: "Round 3",
+    title: "Develop control actions",
+    question: "What 2–3 actions will control it?",
   },
   4: {
-    eyebrow: "Step 4",
-    title: "Team commitment",
-    question: "What will we commit to?",
+    eyebrow: "Round 4",
+    title: "Set the team action goal",
+    question: "What will we do and check?",
   },
 } as const;
 
 const standardV2FacilitatorScript = {
-  preparation: legacyFacilitatorScript.preparation,
-  round1: ["Write each danger in one clear sentence."],
-  round2: ["Choose and rate one or two focus dangers."],
-  round3: ["Write and adopt a practical action for each focus."],
-  round4: ["Choose a commitment and a short CHECK! call."],
+  preparation: ["Confirm the task and any changes.", "Is everyone fit and ready?"],
+  round1: ["Describe at least three hazards."],
+  round2: ["Choose one priority hazard."],
+  round3: ["Define 2–3 actions: who, what, when, and how to verify."],
+  round4: ["Choose one action goal and point-and-call."],
 } as const;
 
 const sharedContent = { product, modes, feedback, incidentQuestions } as const;
@@ -189,8 +188,8 @@ export const dailyV2EnContent = {
   },
 } as const;
 
-/** Existing callers keep version 1 round metadata until they select content by mode and version. */
-export const enContent = legacyEnContent;
+/** New callers receive the canonical Basic Four-Round KYT content by default. */
+export const enContent = standardV2EnContent;
 
 export function getEnContent(mode: SessionMode, version: WorkflowVersion) {
   if (version === 1) return legacyEnContent;

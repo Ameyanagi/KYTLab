@@ -66,9 +66,10 @@ describe("shared request schemas", () => {
       teamId: "team",
       mode: "standard",
     });
-    expect(sessionCreateSchema.parse({ taskId: "task", teamId: "team", mode: "daily" }).mode).toBe(
-      "daily",
-    );
+    expect(
+      sessionCreateSchema.safeParse({ taskId: "task", teamId: "team", mode: "daily" }).success,
+    ).toBe(false);
+    expect(sessionModeSchema.safeParse("daily").success).toBe(true);
     expect(sessionModeSchema.safeParse("weekly").success).toBe(false);
     expect(workflowVersionSchema.safeParse(1).success).toBe(true);
     expect(workflowVersionSchema.safeParse(2).success).toBe(true);

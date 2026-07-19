@@ -158,10 +158,10 @@ describe("mode-aware workflow sequence", () => {
     expect(getWorkflowSequence("daily", 2)).toEqual([0, 1, 3, 4]);
     expect(getNextWorkflowRound(1, "daily", 2)).toBe(3);
     expect(getNextWorkflowRound(4, "daily", 2)).toBeNull();
-    expect(getWorkflowStepLabel(1, "standard", 2)).toBe("Find dangers");
-    expect(getWorkflowStepLabel(2, "standard", 2)).toBe("Choose focus");
-    expect(getWorkflowStepLabel(3, "standard", 2)).toBe("Plan practical actions");
-    expect(getWorkflowStepLabel(4, "standard", 2)).toBe("Team commitment");
+    expect(getWorkflowStepLabel(1, "standard", 2)).toBe("Understand the situation");
+    expect(getWorkflowStepLabel(2, "standard", 2)).toBe("Identify the priority hazard");
+    expect(getWorkflowStepLabel(3, "standard", 2)).toBe("Develop control actions");
+    expect(getWorkflowStepLabel(4, "standard", 2)).toBe("Set the team action goal");
     expect(getWorkflowStepLabel(3, "daily", 2)).toBe("Plan one practical action");
   });
 });
@@ -171,16 +171,10 @@ describe("version 2 workflow gates", () => {
     const value = session("standard");
     value.hazards = [sentenceHazard("h1", true), sentenceHazard("h2"), sentenceHazard("h3")];
     expect(gateForRound(value, 2)).toEqual({ allowed: true });
-    expect(gateForRound(value, 3)).toMatchObject({ allowed: false });
-
-    value.hazards[0].severity = 3;
-    value.hazards[0].likelihood = 2;
     expect(gateForRound(value, 3)).toEqual({ allowed: true });
     expect(gateForRound(value, 4)).toMatchObject({ allowed: false });
 
-    value.measures = [
-      { ...measure("m1", "h1", true), owner: null, timing: null, verification: null },
-    ];
+    value.measures = [measure("m1", "h1", true), measure("m2", "h1")];
     expect(gateForRound(value, 4)).toEqual({ allowed: true });
     value.goals = [
       {
@@ -205,40 +199,41 @@ describe("version 2 workflow gates", () => {
     });
   });
 
-  test("supports one or two rated focuses and an adopted action for each", () => {
+  test("requires one priority hazard and 2–3 complete actions without risk ratings", () => {
     const value = session("standard");
-    value.hazards = [sentenceHazard("h1", true), sentenceHazard("h2", true), sentenceHazard("h3")];
-    value.hazards[0].severity = 3;
-    value.hazards[0].likelihood = 2;
+    value.hazards = [sentenceHazard("h1", true), sentenceHazard("h2"), sentenceHazard("h3")];
+    expect(gateForRound(value, 3)).toEqual({ allowed: true });
+
+    value.hazards[1].isKey = true;
     expect(gateForRound(value, 3)).toEqual({
       allowed: false,
-      reason: "Rate every focus danger before continuing.",
+      reason: "Choose exactly one complete priority hazard.",
     });
+    value.hazards[1].isKey = false;
 
-    value.hazards[1].severity = 2;
-    value.hazards[1].likelihood = 2;
-    expect(gateForRound(value, 3)).toEqual({ allowed: true });
     value.measures = [measure("m1", "h1", true)];
     expect(gateForRound(value, 4)).toEqual({
       allowed: false,
-      reason: "Save a practical action for every focus danger.",
+      reason: "Save 2–3 control actions for the priority hazard.",
     });
 
     value.measures.push(measure("m2", "h2"));
     expect(gateForRound(value, 4)).toEqual({
       allowed: false,
-      reason: "Adopt a practical action for every focus danger.",
+      reason: "Save 2–3 control actions for the priority hazard.",
     });
-    value.measures[1].adopted = true;
+    value.measures[1].hazardId = "h1";
     expect(gateForRound(value, 4)).toEqual({ allowed: true });
 
-    value.hazards[2].isKey = true;
-    value.hazards[2].severity = 1;
-    value.hazards[2].likelihood = 1;
-    expect(gateForRound(value, 3)).toEqual({
+    value.measures.push(measure("m3", "h1", true));
+    expect(gateForRound(value, 4)).toEqual({
       allowed: false,
-      reason: "Choose one or two complete focus dangers before continuing.",
+      reason: "Choose one control action for the team goal.",
     });
+    value.measures[2].adopted = false;
+    expect(gateForRound(value, 4)).toEqual({ allowed: true });
+    value.measures.push(measure("m4", "h1"));
+    expect(gateForRound(value, 4).allowed).toBe(false);
   });
 
   test("makes completed and archived sessions read-only", () => {
@@ -265,7 +260,9 @@ describe("version 2 workflow gates", () => {
     });
     expect(gateForRound(value, 3)).toEqual({ allowed: true });
 
-    value.measures = [measure("m1", "h1", true)];
+    value.measures = [
+      { ...measure("m1", "h1", true), owner: null, timing: null, verification: null },
+    ];
     expect(gateForRound(value, 4)).toEqual({ allowed: true });
     value.goals = [
       {
@@ -321,7 +318,7 @@ describe("deterministic strengths-first feedback", () => {
     feedback = getDeterministicFeedback(value);
     expect(feedback.strengths).toEqual([
       "You saved clear danger sentences.",
-      "You chose the focus danger.",
+      "You chose the priority hazard.",
     ]);
     expect(feedback.nextDecision?.criterion).toBe("action");
 
@@ -367,9 +364,9 @@ describe("deterministic strengths-first feedback", () => {
     expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("action");
   });
 
-  test("requires an action sentence but keeps action details optional", () => {
-    const value = session("daily");
-    value.hazards = [sentenceHazard("h1", true)];
+  test("requires who, what, when, and verification for every action", () => {
+    const value = session("standard");
+    value.hazards = [sentenceHazard("h1", true), sentenceHazard("h2"), sentenceHazard("h3")];
     value.measures = [
       {
         ...measure("m1", "h1", true),
@@ -377,33 +374,37 @@ describe("deterministic strengths-first feedback", () => {
         timing: null,
         verification: null,
       },
+      measure("m2", "h1"),
     ];
+    expect(gateForRound(value, 4)).toEqual({
+      allowed: false,
+      reason: "Assign an owner to each control action.",
+    });
+    expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("who");
+
+    value.measures[0] = measure("m1", "h1", true);
     expect(gateForRound(value, 4)).toEqual({ allowed: true });
     expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("commitment");
 
-    value.measures[0].title = "";
+    value.measures[0].verification = "";
     expect(gateForRound(value, 4).allowed).toBe(false);
-    expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("action");
+    expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("verification");
   });
 
-  test("keeps Standard progression dependent on an adopted action for every focus", () => {
+  test("requires 2–3 actions and exactly one chosen action in Standard", () => {
     const value = session("standard");
-    value.hazards = [hazard("h1", true), hazard("h2", true), hazard("h3")];
-    value.hazards[0].severity = 3;
-    value.hazards[0].likelihood = 2;
-    value.hazards[1].severity = 2;
-    value.hazards[1].likelihood = 2;
+    value.hazards = [hazard("h1", true), hazard("h2"), hazard("h3")];
     value.measures = [measure("m1", "h1", true)];
 
     expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("action");
     expect(gateForRound(value, 4).allowed).toBe(false);
 
-    value.measures.push(measure("m2", "h2"));
-    expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("priority");
-    expect(gateForRound(value, 4).allowed).toBe(false);
-
-    value.measures[1].adopted = true;
+    value.measures.push(measure("m2", "h1"));
     expect(gateForRound(value, 4)).toEqual({ allowed: true });
     expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("commitment");
+
+    value.measures[1].adopted = true;
+    expect(gateForRound(value, 4).allowed).toBe(false);
+    expect(getDeterministicFeedback(value).nextDecision?.criterion).toBe("priority");
   });
 });

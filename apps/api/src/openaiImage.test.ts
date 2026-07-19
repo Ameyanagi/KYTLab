@@ -1,11 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AI_PROMPT_VERSION,
+  AI_SYSTEM_PROMPT,
   buildSourceGuidedImagePrompt,
   generateWorksiteIllustrationFromPrompt,
   type WorksiteImageProvider,
 } from "./openai";
 
 const encoded = Buffer.from("generated-image").toString("base64");
+
+describe("KYT coaching prompt", () => {
+  test("teaches a principle and reflection before offering an editable example", () => {
+    expect(AI_PROMPT_VERSION).toBe("kyt-en-v3-coach");
+    expect(AI_SYSTEM_PROMPT).toContain("not an answer generator");
+    expect(AI_SYSTEM_PROMPT).toContain("KYT principle");
+    expect(AI_SYSTEM_PROMPT).toContain("reflection question");
+    expect(AI_SYSTEM_PROMPT).toContain("editable example");
+    expect(AI_SYSTEM_PROMPT).toContain("Do not invent visible details");
+  });
+});
 
 describe("worksite illustration provider selection", () => {
   test("uses text generation when no source image is supplied", async () => {
