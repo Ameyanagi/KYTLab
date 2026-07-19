@@ -1,0 +1,173 @@
+name: kytlab-dev
+
+x-app: &app
+  image: oven/bun:1.3.13
+  working_dir: /app
+  init: true
+  volumes:
+    - .:/app
+    - node_modules:/app/node_modules
+
+x-api-environment: &api-environment
+  NODE_ENV: development
+  API_HOST: 0.0.0.0
+  API_PORT: 3001
+  DATABASE_URL: postgresql://${POSTGRES_USER:-kytlab}:${POSTGRES_PASSWORD:-kytlab}@postgres:5432/${POSTGRES_DB:-kytlab}?schema=public
+  REDIS_URL: redis://redis:6379
+  WEB_ORIGIN: ${WEB_ORIGIN:-http://127.0.0.1:3000,http://localhost:3000}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-kytlab-local-development-secret-change-me}
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3001}
+  STORAGE_DIR: /app/storage
+  S3_BUCKET: ${S3_BUCKET:-kytlab}
+  S3_ENDPOINT: http://minio:9000
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_ACCESS_KEY: ${MINIO_ROOT_USER:-kytlab}
+  S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-kytlab-development-storage-secret}
+  OPENAI_PROVIDER: openai
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_TEXT_MODEL: ${OPENAI_TEXT_MODEL:-gpt-5.6-luna}
+  OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-gpt-image-2}
+  OPENAI_IMAGE_SIZE: ${OPENAI_IMAGE_SIZE:-1536x1024}
+  OPENAI_STORE_RESPONSES: ${OPENAI_STORE_RESPONSES:-false}
+  OPENAI_TIMEOUT_MS: ${OPENAI_TIMEOUT_MS:-240000}
+
+services:
+  postgres:
+    image: postgres:17.5-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kytlab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kytlab}
+      POSTGRES_DB: ${POSTGRES_DB:-kytlab}
+    ports:
+      - "${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4.5-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-56379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-kytlab}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-kytlab-development-storage-secret}
+    ports:
+      - "${MINIO_PORT:-59000}:9000"
+      - "${MINIO_CONSOLE_PORT:-59001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  minio-init:
+    image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-kytlab}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-kytlab-development-storage-secret}
+      S3_BUCKET: ${S3_BUCKET:-kytlab}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
+        mc mb --ignore-existing "local/$${S3_BUCKET}"
+
+  install:
+    <<: *app
+    command:
+      ["sh", "-c", "bun install --frozen-lockfile && bun run db:generate"]
+
+  migrate:
+    <<: *app
+    command: ["bun", "x", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kytlab}:${POSTGRES_PASSWORD:-kytlab}@postgres:5432/${POSTGRES_DB:-kytlab}?schema=public
+    depends_on:
+      install:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["bun", "--cwd", "apps/api", "dev"]
+    environment: *api-environment
+    ports:
+      - "${API_PORT:-3001}:3001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r=await fetch('http://127.0.0.1:3001/readyz');if(!r.ok)process.exit(1)",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  web:
+    <<: *app
+    command: ["bun", "--cwd", "apps/web", "dev"]
+    environment:
+      VITE_API_PROXY_TARGET: http://api:3001
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r=await fetch('http://127.0.0.1:3000/');if(!r.ok)process.exit(1)",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  seed:
+    <<: *app
+    profiles: ["tools"]
+    command: ["bun", "prisma/seed.ts"]
+    environment: *api-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  node_modules:
+  postgres_data:
+  redis_data:
+  minio_data:

@@ -6,6 +6,9 @@
     "packages/*"
   ],
   "scripts": {
+    "docker:dev": "docker compose -f compose.dev.yaml up --remove-orphans",
+    "docker:dev:down": "docker compose -f compose.dev.yaml down",
+    "docker:dev:seed": "docker compose -f compose.dev.yaml --profile tools run --rm seed",
     "docker:up": "docker compose up -d postgres redis minio minio-init",
     "docker:up:app": "docker compose --profile app up -d --build",
     "docker:down": "docker compose down",
