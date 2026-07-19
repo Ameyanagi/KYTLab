@@ -1673,12 +1673,8 @@ function StructuredHazardCard({
             </button>
           )}
           {!readOnly && (
-            <details className="optional-ai hazard-advice">
-              <summary>
-                <Sparkles aria-hidden="true" /> AI advice
-              </summary>
-              <div>
-                <p>AI suggests. You decide.</p>
+            <div className="hazard-advice">
+              {!advice && (
                 <button
                   className="button ai-button"
                   onClick={requestAdvice}
@@ -1688,113 +1684,102 @@ function StructuredHazardCard({
                   {reviewing ? <Loader2 className="spin" /> : <Sparkles />}
                   {reviewing ? "Thinking…" : adviceStale ? "Refresh advice" : "Ask AI"}
                 </button>
-                {requestStale && (
-                  <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
-                    This danger changed while advice was being prepared. Request advice again before
-                    applying the result.
-                  </p>
-                )}
-                {adviceError && (
-                  <p className="advice-error" role="alert">
-                    {adviceError}
-                  </p>
-                )}
-                {advice && (
-                  <div className="advice-draft">
-                    <div className="advice-ready">
-                      <CheckCircle2 aria-hidden="true" /> Suggestion ready
-                    </div>
-                    <label className="advice-wording">
-                      Suggested sentence
-                      <textarea
-                        value={advice.wording}
-                        onChange={(event) =>
-                          setAdvice((current) =>
-                            current ? { ...current, wording: event.target.value } : current,
-                          )
-                        }
-                        maxLength={500}
-                        disabled={adviceStale}
-                      />
-                    </label>
-                    <details className="advice-reason">
-                      <summary>Why?</summary>
-                      <p>
-                        <b>{advice.result.praise}</b> {advice.result.assessment}
-                      </p>
-                    </details>
-                    {adviceStale && (
-                      <p
-                        className="advice-stale"
-                        role="status"
-                        aria-live="polite"
-                        aria-atomic="true"
-                      >
-                        This advice is stale because the saved danger changed. Request fresh advice
-                        to continue.
-                      </p>
-                    )}
-                    <div className="advice-actions">
-                      <button
-                        className="button ghost"
-                        onClick={async () => {
-                          try {
-                            await decideSuggestion(
-                              session.id,
-                              advice.result.suggestionId,
-                              "rejected",
-                            );
-                            setAdvice(null);
-                            setAdviceError("");
-                          } catch (reason) {
-                            setAdviceError(
-                              reason instanceof Error
-                                ? reason.message
-                                : "Could not dismiss advice.",
-                            );
-                          }
-                        }}
-                      >
-                        Dismiss
-                      </button>
-                      <button
-                        className="button primary"
-                        disabled={adviceStale || !advice.wording.trim()}
-                        onClick={async () => {
-                          const saved = await mutate(`/api/hazards/${hazard.id}`, {
-                            method: "PATCH",
-                            body: JSON.stringify({
-                              body: advice.wording.trim(),
-                              expectedUpdatedAt: advice.expectedUpdatedAt,
-                              expectedAnnotationUpdatedAt: advice.expectedAnnotationUpdatedAt,
-                            }),
-                          });
-                          if (!saved) return;
-                          try {
-                            await decideSuggestion(
-                              session.id,
-                              advice.result.suggestionId,
-                              "adopted",
-                            );
-                            setAdviceError("");
-                          } catch (reason) {
-                            setAdviceError(
-                              reason instanceof Error
-                                ? reason.message
-                                : "The danger was saved, but the advice decision was not recorded.",
-                            );
-                          } finally {
-                            setAdvice(null);
-                          }
-                        }}
-                      >
-                        <Check aria-hidden="true" /> Use sentence
-                      </button>
-                    </div>
+              )}
+              {requestStale && (
+                <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
+                  This danger changed while advice was being prepared. Request advice again before
+                  applying the result.
+                </p>
+              )}
+              {adviceError && (
+                <p className="advice-error" role="alert">
+                  {adviceError}
+                </p>
+              )}
+              {advice && (
+                <div className="advice-draft">
+                  <div className="advice-ready">
+                    <CheckCircle2 aria-hidden="true" /> Suggestion ready
                   </div>
-                )}
-              </div>
-            </details>
+                  <label className="advice-wording">
+                    Suggested sentence
+                    <textarea
+                      value={advice.wording}
+                      onChange={(event) =>
+                        setAdvice((current) =>
+                          current ? { ...current, wording: event.target.value } : current,
+                        )
+                      }
+                      maxLength={500}
+                      disabled={adviceStale}
+                    />
+                  </label>
+                  <details className="advice-reason">
+                    <summary>Why?</summary>
+                    <p>
+                      <b>{advice.result.praise}</b> {advice.result.assessment}
+                    </p>
+                  </details>
+                  {adviceStale && (
+                    <p className="advice-stale" role="status" aria-live="polite" aria-atomic="true">
+                      This advice is stale because the saved danger changed. Request fresh advice to
+                      continue.
+                    </p>
+                  )}
+                  <div className="advice-actions">
+                    <button
+                      className="button ghost"
+                      onClick={async () => {
+                        try {
+                          await decideSuggestion(
+                            session.id,
+                            advice.result.suggestionId,
+                            "rejected",
+                          );
+                          setAdvice(null);
+                          setAdviceError("");
+                        } catch (reason) {
+                          setAdviceError(
+                            reason instanceof Error ? reason.message : "Could not dismiss advice.",
+                          );
+                        }
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      className="button primary"
+                      disabled={adviceStale || !advice.wording.trim()}
+                      onClick={async () => {
+                        const saved = await mutate(`/api/hazards/${hazard.id}`, {
+                          method: "PATCH",
+                          body: JSON.stringify({
+                            body: advice.wording.trim(),
+                            expectedUpdatedAt: advice.expectedUpdatedAt,
+                            expectedAnnotationUpdatedAt: advice.expectedAnnotationUpdatedAt,
+                          }),
+                        });
+                        if (!saved) return;
+                        try {
+                          await decideSuggestion(session.id, advice.result.suggestionId, "adopted");
+                          setAdviceError("");
+                        } catch (reason) {
+                          setAdviceError(
+                            reason instanceof Error
+                              ? reason.message
+                              : "The danger was saved, but the advice decision was not recorded.",
+                          );
+                        } finally {
+                          setAdvice(null);
+                        }
+                      }}
+                    >
+                      <Check aria-hidden="true" /> Use sentence
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
           {!readOnly && managementActions && (
             <button
