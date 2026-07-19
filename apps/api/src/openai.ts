@@ -18,7 +18,7 @@ import { env } from "./env";
 import type { HazardAdviceTarget } from "./hazardAdvice";
 import { PublicError } from "./http";
 
-export const AI_PROMPT_VERSION = "kyt-en-v3-coach";
+export const AI_PROMPT_VERSION = "kyt-en-v4-coach";
 export const AI_SCHEMA_VERSION = "2";
 
 const textModel = () => env.OPENAI_TEXT_MODEL;
@@ -159,10 +159,12 @@ export async function reviewHazard(
 
 Field guidance:
 - praise: one specific thing the team did well.
-- fix_target: the single missing or vague link to improve.
-- assessment: two short parts: “KYT lesson: …” followed by “Ask: …?” The question should help the team reason before reading the example.
+- fix_target: one direct instruction that tells the worker what detail to add. Begin with “Add”. Use at most 14 words.
+- assessment: two short parts on separate lines: “Why it helps: …” then “Ask: …?” Give one concrete reason and one simple question that helps the team supply the missing detail.
 - improved_body: one optional, editable example that preserves the team's intended cause and outcome. It is not an answer key.
 - improved_hazard_factor, unsafe_state, unsafe_act, and accident_type: concise teaching labels; use empty strings when unsupported.
+
+Write the user-facing fields for a frontline worker. Prefer concrete words from the saved danger and scenario. Avoid training-framework terms such as “condition”, “exposure”, “cause-to-incident”, or “hazard factor” unless the team already used them.
 
 # Scenario description
 ${scenario.situation}

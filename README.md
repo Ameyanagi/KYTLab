@@ -2,6 +2,10 @@
 
 KYTLab is a collaborative English application for Hazard Prediction Training (KYT). Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable dangers to practical actions and a verifiable team commitment.
 
+KYT Lab is being submitted to the OpenAI Build Week Education track. Its
+creator motivation, educational framing, GPT-5.6 design, and concrete Codex use
+cases are documented in the [Build Week submission narrative](HACKATHON.md).
+
 New sessions use a guided workflow with two modes — **Standard training** and the short **Daily one-danger practice** — described in the [novice worker workflow guide](docs/NOVICE_WORKER_WORKFLOW.md). Sessions recorded before this release keep their original four-round rules and reports.
 
 The current build includes:

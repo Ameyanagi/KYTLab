@@ -11,7 +11,7 @@ const encoded = Buffer.from("generated-image").toString("base64");
 
 describe("KYT coaching prompt", () => {
   test("teaches a principle and reflection before offering an editable example", () => {
-    expect(AI_PROMPT_VERSION).toBe("kyt-en-v3-coach");
+    expect(AI_PROMPT_VERSION).toBe("kyt-en-v4-coach");
     expect(AI_SYSTEM_PROMPT).toContain("not an answer generator");
     expect(AI_SYSTEM_PROMPT).toContain("KYT principle");
     expect(AI_SYSTEM_PROMPT).toContain("reflection question");

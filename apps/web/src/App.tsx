@@ -71,6 +71,20 @@ type Mutate = (path: string, options?: RequestInit) => Promise<boolean>;
 
 const editableCheckCall = (value: string) => value.replace(/\s*[—-]\s*CHECK!?\s*$/i, "").trim();
 
+const splitKytAssessment = (value: string) => {
+  const assessment = value.trim();
+  const parts = assessment.match(
+    /^(?:(?:KYT lesson|Why it helps|Why it matters):\s*)?([\s\S]*?)\s*\bAsk(?: the team)?:\s*([\s\S]+)$/i,
+  );
+
+  if (!parts) return { lesson: assessment, question: "" };
+
+  return {
+    lesson: parts[1].trim(),
+    question: parts[2].trim(),
+  };
+};
+
 const setAnnotationHighlight = (annotationId: string, active: boolean) => {
   for (const element of document.querySelectorAll<HTMLElement>(
     `[data-annotation-id="${annotationId}"]`,
@@ -97,6 +111,7 @@ type HazardAdvice = {
   unsafe_act: string;
   accident_type: string;
   praise: string;
+  fix_target: string;
   assessment: string;
   suggestionId?: string;
 };
@@ -1881,6 +1896,9 @@ function StructuredHazardCard({
   const requestStale = Boolean(
     reviewing && requestedSnapshot && requestedSnapshot !== currentSnapshot,
   );
+  const coachingPoints = advice ? splitKytAssessment(advice.result.assessment) : null;
+  const coachingFocus = advice?.result.fix_target.trim() || coachingPoints?.lesson || "";
+  const coachingReason = advice?.result.fix_target.trim() ? coachingPoints?.lesson : "";
   const requestAdvice = async () => {
     const snapshot = currentSnapshot;
     setReviewing(true);
@@ -1983,14 +2001,56 @@ function StructuredHazardCard({
                     {advice.result.improved_body ? "KYT coach" : "Clear as written"}
                   </div>
                   <div className="advice-lesson">
-                    <small>What’s strong</small>
+                    <small>What works</small>
                     <p>{advice.result.praise}</p>
-                    <small>Improve one thing</small>
-                    <p>{advice.result.assessment}</p>
+                    <small>Make one improvement</small>
+                    <div className="advice-coaching">
+                      <div className="advice-coaching-focus">
+                        <span className="advice-coaching-icon" aria-hidden="true">
+                          <Target />
+                        </span>
+                        <div>
+                          <small>Add this detail</small>
+                          <p>{coachingFocus}</p>
+                        </div>
+                      </div>
+                      {coachingReason && (
+                        <p className="advice-coaching-reason">
+                          <b>Why it helps:</b> {coachingReason}
+                        </p>
+                      )}
+                      <div className="advice-statement-guide">
+                        <small>Build a clear danger statement</small>
+                        <ol aria-label="Three parts of a clear danger statement">
+                          <li>
+                            <b>What starts it</b>
+                            <span>The source or action</span>
+                          </li>
+                          <li>
+                            <b>How it reaches someone</b>
+                            <span>The contact or event</span>
+                          </li>
+                          <li>
+                            <b>What harm could happen</b>
+                            <span>The injury or incident</span>
+                          </li>
+                        </ol>
+                      </div>
+                      {coachingPoints?.question && (
+                        <div className="advice-coaching-question">
+                          <MessageSquareText aria-hidden="true" />
+                          <div>
+                            <small>Talk it through</small>
+                            <p>{coachingPoints.question}</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                   {advice.result.improved_body && (
                     <label className="advice-wording">
-                      Suggested wording (editable draft)
+                      Example wording
+                      <small>Edit this example to match what your team observed.</small>
                       <textarea
                         value={advice.wording}
                         onChange={(event) =>
@@ -2028,7 +2088,7 @@ function StructuredHazardCard({
                         }
                       }}
                     >
-                      Keep current wording
+                      Keep my wording
                     </button>
                     {advice.result.improved_body && (
                       <button
@@ -2063,7 +2123,7 @@ function StructuredHazardCard({
                           }
                         }}
                       >
-                        <Check aria-hidden="true" /> Replace with this wording
+                        <Check aria-hidden="true" /> Use this wording
                       </button>
                     )}
                   </div>
