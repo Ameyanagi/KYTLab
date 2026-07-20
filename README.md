@@ -1,10 +1,15 @@
-# KYTLab
+# KYT (Kiken Yochi Training) Lab — Education That Saves Lives
 
-KYTLab is a collaborative English application for Hazard Prediction Training (KYT). Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable dangers to practical actions and a verifiable team commitment.
+**Education that saves lives.** Nearly 3 million workers die from work-related causes every year, and 395 million more suffer non-fatal injuries ([ILO, 2023](https://www.ilo.org/resource/news/nearly-3-million-people-die-work-related-accidents-and-diseases)). Education does not end at graduation: for the adults who build, manufacture, maintain, and research, workplace safety training is the education with the highest stakes of all — and it is proven to work.
 
-KYT Lab is being submitted to the OpenAI Build Week Education track. Its
-creator motivation, educational framing, GPT-5.6 design, and concrete Codex use
-cases are documented in the [Build Week submission narrative](HACKATHON.md).
+Japan is the proof. Its workplace deaths fell from a peak of 6,712 in 1961 to 746 in 2024 — a reduction of nearly 90% — and its occupational fatality rate of roughly 1.3 per 100,000 workers is about one-third of the US rate of 3.5 ([BLS, 2023](https://www.bls.gov/news.release/archives/cfoi_12192024.htm)). Behind that curve is a workplace training culture, and one of its pillars is **KYT** — *Kiken Yochi* Training, or Hazard Prediction Training — a participatory group practice born on Japanese factory floors in 1974 and repeated daily before work begins.
+
+KYTLab brings that proven method beyond Japan as a collaborative English application. Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable dangers to practical actions and a verifiable team commitment. AI coaches the reasoning without replacing it: **AI proposes, people decide.**
+
+KYT Lab is being submitted to the OpenAI Build Week Education track. Watch the
+[three-minute demo video](https://youtu.be/kGLp1Vifssc). Its creator
+motivation, educational framing, GPT-5.6 design, and concrete Codex use cases
+are documented in the [Build Week submission narrative](HACKATHON.md).
 
 New sessions use a guided workflow with two modes — **Standard training** and the short **Daily one-danger practice** — described in the [novice worker workflow guide](docs/NOVICE_WORKER_WORKFLOW.md). Sessions recorded before this release keep their original four-round rules and reports.
 

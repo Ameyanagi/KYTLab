@@ -449,18 +449,17 @@ function PublicLanding() {
         <section className="landing-hero">
           <div>
             <span className="section-kicker">
-              <ShieldCheck /> BASIC FOUR-ROUND KYT
+              <ShieldCheck /> KYT (KIKEN YOCHI TRAINING) LAB
             </span>
             <h1>
-              See the work.
+              Education that
               <br />
-              <em>Anticipate danger.</em>
-              <br />
-              Act together.
+              <em>saves lives.</em>
             </h1>
             <p>
-              KYT (Kiken Yochi Training) is a Japanese team practice for anticipating workplace
-              dangers and agreeing on action before work.
+              KYT (Kiken Yochi Training) is the Japanese team practice of seeing the work,
+              anticipating danger, and acting together — before work begins. It belongs to the
+              training culture that cut Japan’s workplace deaths by nearly 90%.
             </p>
             <div className="hero-actions">
               <button className="button primary large" onClick={() => go("/register")}>
@@ -485,6 +484,32 @@ function PublicLanding() {
               </p>
             </div>
           </div>
+        </section>
+        <section className="proof-strip" aria-label="Why safety education matters">
+          <article>
+            <b>2.9M</b>
+            <small>THE STAKES · WORLDWIDE</small>
+            <p>
+              Workers die from work-related causes every year, and 395 million more are injured
+              (ILO, 2023). Safety education is education that saves lives.
+            </p>
+          </article>
+          <article>
+            <b>−89%</b>
+            <small>JAPAN’S PROOF · SINCE 1961</small>
+            <p>
+              Japan’s workplace deaths fell from 6,712 in 1961 to 746 in 2024 (MHLW). Behind the
+              curve is daily, participatory training — KYT since 1974.
+            </p>
+          </article>
+          <article>
+            <b>×⅓</b>
+            <small>THE HABIT CAN TRAVEL</small>
+            <p>
+              Japan’s occupational fatality rate is roughly one-third of the US rate. KYT Lab brings
+              the practice beyond language and borders.
+            </p>
+          </article>
         </section>
         <section className="method-strip" aria-label="Basic Four-Round KYT method">
           <article

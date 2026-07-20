@@ -1,7 +1,7 @@
-# KYT Lab — AI-Powered Hazard Prediction Training
+# KYT (Kiken Yochi Training) Lab — Education That Saves Lives
 
 **Track:** Education  
-**Tagline:** Learn to see risk before it becomes an incident.  
+**Tagline:** Education that saves lives — learn to see risk before it becomes an incident.  
 **Judge-facing hook:** It does not replace safety judgment. It trains it.
 
 KYT Lab is a collaborative learning environment for **Hazard Prediction
@@ -10,6 +10,45 @@ work scene, identify and explain hazards, prioritize the most important risks,
 develop practical controls, and turn those controls into an observable team
 commitment. GPT-5.6 supports the process as a strengths-first, Socratic coach;
 people remain responsible for every safety decision.
+
+## Why this matters: education that saves lives
+
+Safety comes before everything, and safety education is education that saves
+lives. The ILO estimates that nearly 3 million workers die from work-related
+causes every year and that 395 million more suffer non-fatal injuries. In the
+United States alone, 5,283 workers died on the job in 2023 — one every 99
+minutes (BLS). Education is usually discussed as something for schools and
+universities, but for working adults, safety training is lifelong education
+where the stakes are measured in lives.
+
+Japan shows that this education works. Its workplace deaths fell from 6,712 in
+1961 to 746 in 2024 — a reduction of nearly 90% — and its occupational
+fatality rate of roughly 1.3 per 100,000 workers is about one-third of the US
+rate of 3.5. Behind that curve is a daily, participatory workplace training
+culture, and KYT — practiced in teams before work begins since 1974 — is one
+of its pillars. KYT Lab exists to make that proven practice available beyond
+Japan's language and workplace boundaries.
+
+Sources:
+
+- ILO (2023), [_Nearly 3 million people die of work-related accidents and
+  diseases_](https://www.ilo.org/resource/news/nearly-3-million-people-die-work-related-accidents-and-diseases) —
+  ~2.93 million work-related deaths and 395 million non-fatal injuries per
+  year worldwide.
+- US Bureau of Labor Statistics (2024), [_Census of Fatal Occupational
+  Injuries, 2023_](https://www.bls.gov/news.release/archives/cfoi_12192024.htm) —
+  5,283 fatal work injuries in 2023 (one every 99 minutes); 3.5 deaths per
+  100,000 FTE workers.
+- JILPT long-term labor statistics, [_Deaths and casualties from industrial
+  accidents_](https://www.jil.go.jp/kokunai/statistics/timeseries/html/g0801.html)
+  and MHLW annual reports, [_令和6年の労働災害発生状況_](https://www.mhlw.go.jp/stf/newpage_58198.html) —
+  Japanese workplace deaths: 6,712 (1961 peak) → 746 (2024).
+- ILOSTAT country data — Japan's occupational fatality rate of roughly 1.3
+  per 100,000 workers, about one-third of the comparable US figure. (National
+  reporting methods differ; the comparison is indicative.)
+- JISHA (中央労働災害防止協会), [industrial safety movement
+  chronology](https://www.jisha.or.jp/anzen100th/nenpyou04.html) — the
+  Zero-Accident campaign (1973) and the origin and spread of KYT (1974).
 
 ## About the creator and motivation
 
@@ -241,8 +280,8 @@ verify all AI-generated content before use.
 - **Demo identity:** fictional participants only, led by Maya Chen
 - **Demo scenario:** installing a car door on an automotive assembly line
 - **Live application:** https://kytlab.rxx.jp
-- **Public YouTube video:** https://youtu.be/KxYlhL4oG64
-- **Code repository URL:** _add final URL_
+- **Public YouTube video:** https://youtu.be/kGLp1Vifssc
+- **Code repository URL:** https://github.com/Ameyanagi/KYTLab
 - **Private repository access:** share with `testing@devpost.com` and
   `build-week-event@openai.com`
 - **Primary Codex `/feedback` Session ID:** _add before submission_

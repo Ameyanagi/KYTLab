@@ -40,9 +40,7 @@ async function createWorkedSession(page: Page) {
 
 test("presents an accessible English Field Guide landing page", async ({ page }) => {
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "See the work. Anticipate danger. Act together." }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Education that saves lives." })).toBeVisible();
   await expect(page.getByAltText(/Realistic warehouse worksite/)).toBeVisible();
   await expect(page.getByText(/Kiken Yochi Training/)).toBeVisible();
   expect(await seriousAccessibilityViolations(page)).toEqual([]);
