@@ -29,18 +29,49 @@ The current build includes:
 
 ## Run locally
 
-Requirements: Bun 1.3+, Docker, uv for repository hooks, and an OpenAI API key for AI/image endpoints.
+Requirements: Bun 1.3+ and Docker. `uv` is only needed for the repository hooks, and an OpenAI API key is optional unless you want to use AI text or image generation.
+
+### Fully containerized app (recommended)
+
+From the repository root, run:
 
 ```bash
 bun install
-cp .env.example .env # skip when the supplied .env is already configured
+export BETTER_AUTH_SECRET="$(openssl rand -base64 48)"
+export BETTER_AUTH_URL="http://127.0.0.1:3000"
+bun run docker:up:app
+docker compose --profile app exec -T api bun prisma/seed.ts
+```
+
+Open <http://127.0.0.1:3000>. The first startup builds the API and web images, applies database migrations, waits for PostgreSQL, Redis, and MinIO, and starts the full application. The seed command is idempotent and installs the seven worked scenarios.
+
+To enable AI features, export `OPENAI_API_KEY` before starting the stack. Check the running services and API readiness with:
+
+```bash
+docker compose --profile app ps
+curl --fail http://127.0.0.1:3000/readyz
+```
+
+Stop the app without deleting its database or object-storage volumes with:
+
+```bash
+docker compose --profile app down
+```
+
+### Local development with hot reload
+
+Copy the development environment once, replace `BETTER_AUTH_SECRET` with at least 32 random characters, and optionally set `OPENAI_API_KEY`:
+
+```bash
+bun install
+cp .env.example .env
 bun run docker:up
 bun run db:deploy
 bun run db:seed
 bun run dev
 ```
 
-Open `http://127.0.0.1:3000`. Web runs on port 3000 and the Elysia API on 3001. Docker exposes PostgreSQL on 55432, Redis on 56379, MinIO on 59000, and the MinIO console on 59001. The Bun development server uses local storage unless S3 settings are enabled in `.env`.
+Open <http://127.0.0.1:3000>. Vite serves the web app on port 3000 and proxies the Elysia API on port 3001. Docker exposes PostgreSQL on 55432, Redis on 56379, MinIO on 59000, and the MinIO console on 59001. Hot-reload development uses local file storage unless S3 settings are added to `.env`.
 
 ## Verification
 
