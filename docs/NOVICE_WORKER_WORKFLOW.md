@@ -16,15 +16,15 @@ No safety-specialist vocabulary is required. Every question a worker answers is 
 
 The product uses plain, employee-facing terms throughout:
 
-| Term used | Meaning |
-| --- | --- |
-| **danger** | A condition or action that could hurt someone |
-| **what could happen** | The possible accident or injury |
-| **focus danger** | The one danger the team decides to address today |
-| **practical action** | A concrete step: who does what, when, and how the team confirms it |
-| **team commitment** | The one sentence the team agrees to act on |
-| **point and say** | Pointing at the condition and saying the short phrase aloud |
-| **CHECK!** | The ending of every point-and-say phrase |
+| Term used             | Meaning                                                            |
+| --------------------- | ------------------------------------------------------------------ |
+| **danger**            | A condition or action that could hurt someone                      |
+| **what could happen** | The possible accident or injury                                    |
+| **focus danger**      | The one danger the team decides to address today                   |
+| **practical action**  | A concrete step: who does what, when, and how the team confirms it |
+| **team commitment**   | The one sentence the team agrees to act on                         |
+| **point and say**     | Pointing at the condition and saying the short phrase aloud        |
+| **CHECK!**            | The ending of every point-and-say phrase                           |
 
 Rules:
 
@@ -53,8 +53,8 @@ The team reviews the worksite illustration together. The facilitator confirms th
 Workers mark the scene or add dangers without a marker. Either way, the same guided sentence builder opens:
 
 1. Choose or review the marker on the illustration.
-2. Answer **"What causes the danger?"** — for example, *"A loose cable crosses the walking route."*
-3. Answer **"What could happen?"** — short incident-type hints such as *"Could someone fall from height, slip, or trip?"* help workers think of outcomes.
+2. Answer **"What causes the danger?"** — for example, _"A loose cable crosses the walking route."_
+3. Answer **"What could happen?"** — short incident-type hints such as _"Could someone fall from height, slip, or trip?"_ help workers think of outcomes.
 4. Review the live sentence: **"Because a loose cable crosses the walking route, a worker could trip and fall."**
 5. Save.
 
@@ -68,10 +68,10 @@ The team votes, and the facilitator confirms exactly one focus danger. The facil
 
 Each practical action is built from four guided questions:
 
-1. **Who** will act? — *"The spotter."*
-2. **What** will they do? — *"Stop the forklift and use a spotter."*
-3. **When**? — *"Before the forklift enters the shared route."*
-4. **How will the team confirm it?** — *"The driver and spotter both say the route is clear."*
+1. **Who** will act? — _"The spotter."_
+2. **What** will they do? — _"Stop the forklift and use a spotter."_
+3. **When**? — _"Before the forklift enters the shared route."_
+4. **How will the team confirm it?** — _"The driver and spotter both say the route is clear."_
 
 Standard training requires at least two complete practical actions, and the team chooses one as the priority.
 
@@ -96,8 +96,8 @@ Daily practice is the short form for regular use, such as a pre-task talk:
 
 During a session and in its report, workers see feedback computed directly from what the team has saved — never from AI:
 
-- **What you did well** lists the steps the team has genuinely completed, such as *"You identified clear causes for the danger."*
-- **Next decision** shows exactly one highest-priority missing requirement, with a short example where useful, such as *"State when each practical action will happen. Example: Before the forklift enters the shared route."*
+- **What you did well** lists the steps the team has genuinely completed, such as _"You identified clear causes for the danger."_
+- **Next decision** shows exactly one highest-priority missing requirement, with a short example where useful, such as _"State when each practical action will happen. Example: Before the forklift enters the shared route."_
 
 The checks follow the real workflow order: cause, outcome, saved sentence, focus selection, risk rating (standard only), who, action, timing, confirmation method, priority, commitment, `CHECK!` call, completed call. When everything is done, the feedback states that the training steps are complete — and explicitly notes that this does not approve the work as safe.
 

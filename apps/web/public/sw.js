@@ -1,9 +1,14 @@
 const SHELL = "kytlab-shell-v2";
-const IMAGE_CACHE = "kytlab-worksite-images-v2";
+const SCENARIO_IMAGE_CACHE = "kytlab-scenario-images-v3";
 const ASSET_CACHE = "kytlab-assets-v1";
 const CORE = ["/offline.html", "/manifest.webmanifest", "/icon.svg", "/worksite-realistic.webp"];
 self.addEventListener("install", (event) =>
-  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(CORE))),
+  event.waitUntil(
+    caches
+      .open(SHELL)
+      .then((cache) => cache.addAll(CORE))
+      .then(() => self.skipWaiting()),
+  ),
 );
 self.addEventListener("activate", (event) =>
   event.waitUntil(
@@ -12,35 +17,22 @@ self.addEventListener("activate", (event) =>
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => ![SHELL, IMAGE_CACHE, ASSET_CACHE].includes(key))
+            .filter((key) => ![SHELL, SCENARIO_IMAGE_CACHE, ASSET_CACHE].includes(key))
             .map((key) => caches.delete(key)),
         ),
-      ),
+      )
+      .then(() => self.clients.claim()),
   ),
 );
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== "GET") return;
-  if (url.pathname.startsWith("/api/files/")) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(IMAGE_CACHE).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request)),
-    );
-    return;
-  }
   if (url.pathname.startsWith("/api/") || url.pathname === "/healthz" || url.pathname === "/readyz")
     return;
   if (url.pathname.startsWith("/scenarios/")) {
     event.respondWith(
-      caches.open(IMAGE_CACHE).then((cache) =>
+      caches.open(SCENARIO_IMAGE_CACHE).then((cache) =>
         cache.match(request).then(
           (cached) =>
             cached ||

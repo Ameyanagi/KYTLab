@@ -1,6 +1,7 @@
 import Redis from "ioredis";
-import { PublicError } from "./http";
+
 import { env } from "./env";
+import { PublicError } from "./http";
 
 const redis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 });
 const local = new Map<string, { count: number; resetAt: number }>();

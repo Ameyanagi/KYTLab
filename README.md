@@ -2,7 +2,7 @@
 
 **Education that saves lives.** Nearly 3 million workers die from work-related causes every year, and 395 million more suffer non-fatal injuries ([ILO, 2023](https://www.ilo.org/resource/news/nearly-3-million-people-die-work-related-accidents-and-diseases)). Education does not end at graduation: for the adults who build, manufacture, maintain, and research, workplace safety training is the education with the highest stakes of all — and it is proven to work.
 
-Japan is the proof. Its workplace deaths fell from a peak of 6,712 in 1961 to 746 in 2024 — a reduction of nearly 90% — and its occupational fatality rate of roughly 1.3 per 100,000 workers is about one-third of the US rate of 3.5 ([BLS, 2023](https://www.bls.gov/news.release/archives/cfoi_12192024.htm)). Behind that curve is a workplace training culture, and one of its pillars is **KYT** — *Kiken Yochi* Training, or Hazard Prediction Training — a participatory group practice born on Japanese factory floors in 1974 and repeated daily before work begins.
+Japan is the proof. Its workplace deaths fell from a peak of 6,712 in 1961 to 746 in 2024 — a reduction of nearly 90% — and its occupational fatality rate of roughly 1.3 per 100,000 workers is about one-third of the US rate of 3.5 ([BLS, 2023](https://www.bls.gov/news.release/archives/cfoi_12192024.htm)). Behind that curve is a workplace training culture, and one of its pillars is **KYT** — _Kiken Yochi_ Training, or Hazard Prediction Training — a participatory group practice born on Japanese factory floors in 1974 and repeated daily before work begins.
 
 KYTLab brings that proven method beyond Japan as a collaborative English application. Facilitators prepare reusable work scenarios, generate realistic text-free illustrations, and guide teams from observable dangers to practical actions and a verifiable team commitment. AI coaches the reasoning without replacing it: **AI proposes, people decide.**
 
@@ -29,7 +29,7 @@ The current build includes:
 
 ## Run locally
 
-Requirements: Bun 1.3+, Docker, and an OpenAI API key for AI/image endpoints.
+Requirements: Bun 1.3+, Docker, uv for repository hooks, and an OpenAI API key for AI/image endpoints.
 
 ```bash
 bun install
@@ -49,8 +49,15 @@ bun run format:check
 bun run lint
 bun run typecheck
 bun run build
-bun test
+bun run test
 bun run e2e
+```
+
+Install and run the shared pre-commit checks with:
+
+```bash
+uvx --from pre-commit==4.6.0 pre-commit install
+uvx --from pre-commit==4.6.0 pre-commit run --all-files
 ```
 
 Useful data commands:

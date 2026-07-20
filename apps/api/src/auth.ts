@@ -1,7 +1,8 @@
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
-import { prisma } from "./prisma";
+
 import { env } from "./env";
+import { prisma } from "./prisma";
 
 type StarterTeam = { id: string; name: string };
 type StarterTeamUser = { id: string; name: string };

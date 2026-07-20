@@ -1,7 +1,8 @@
 import type { SessionState } from "@kytlab/shared";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
+
 import { requireValue } from "./http";
+import { prisma } from "./prisma";
 
 const colors = ["#175f4c", "#93451f", "#4a5b8f", "#8a4f72", "#3c7b83", "#7d6634"];
 const initials = (name: string) =>

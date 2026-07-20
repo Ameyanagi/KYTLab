@@ -24,9 +24,9 @@
     "build": "bun run build:api && bun run build:web",
     "build:api": "bun --cwd apps/api build",
     "build:web": "bun --cwd apps/web build",
-    "format": "biome format --write .",
-    "format:check": "biome format .",
-    "lint": "biome lint .",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "lint": "oxlint --deny-warnings .",
     "test": "bun test packages apps",
     "e2e": "playwright test",
     "typecheck": "bun run --filter '*' typecheck",
@@ -34,8 +34,9 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
-    "@biomejs/biome": "^2.5.4",
     "@playwright/test": "^1.61.1",
+    "oxfmt": "0.59.0",
+    "oxlint": "1.74.0",
     "prisma": "6.19.0"
   },
   "dependencies": {

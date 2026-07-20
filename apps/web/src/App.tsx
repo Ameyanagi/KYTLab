@@ -1936,8 +1936,8 @@ function StructuredHazardCard({
       onMouseLeave={() => hazard.annotationId && setAnnotationHighlight(hazard.annotationId, false)}
       onFocus={() => hazard.annotationId && setAnnotationHighlight(hazard.annotationId, true)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node))
-          hazard.annotationId && setAnnotationHighlight(hazard.annotationId, false);
+        if (!event.currentTarget.contains(event.relatedTarget as Node) && hazard.annotationId)
+          setAnnotationHighlight(hazard.annotationId, false);
       }}
     >
       <div className="hazard-top">

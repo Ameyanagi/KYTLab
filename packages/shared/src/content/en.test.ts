@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { enContent, getEnContent, legacyEnContent, standardV2EnContent } from "../index";
 
 describe("English workflow content", () => {

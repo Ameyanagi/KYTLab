@@ -201,9 +201,9 @@ export const isCompleteStructuredHazard = isCompleteDangerSentence;
 export function isCompletePracticalAction(measure: Measure) {
   return Boolean(
     compact(measure.owner) &&
-      compact(measure.title) &&
-      compact(measure.timing) &&
-      compact(measure.verification),
+    compact(measure.title) &&
+    compact(measure.timing) &&
+    compact(measure.verification),
   );
 }
 
@@ -424,9 +424,9 @@ export function getDeterministicFeedback(session: SessionState): WorkflowFeedbac
   const primary = primaryGoals[0];
   const linkedCommitment = Boolean(
     primary?.measureId &&
-      actionStatus.completeActions.some(
-        (measure) => measure.id === primary.measureId && measure.adopted,
-      ),
+    actionStatus.completeActions.some(
+      (measure) => measure.id === primary.measureId && measure.adopted,
+    ),
   );
   const checks: Array<{
     criterion: FeedbackCriterion;

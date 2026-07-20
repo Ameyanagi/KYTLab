@@ -89,6 +89,6 @@ Automated tests never run the paid image command or contact the provider.
 - Set request-body limits and preserve WebSocket upgrades. The bundled nginx config uses a 2 MB API limit and extended WebSocket/read timeouts.
 - Collect structured application logs and alert on readiness failures, image-job failures, OpenAI 429/5xx rates, latency, and spend.
 - Use immutable image tags, vulnerability scanning, non-root execution, disruption budgets, and at least two API replicas for production availability.
-- Run `bun run db:deploy`, `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun test`, `bun run build`, and the Playwright suite in CI before release.
+- Run `bun run db:deploy`, `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run test`, `bun run build`, and the Playwright suite in CI before release.
 
 Durable server-generated PDFs are not part of this build. Reports use the browser print dialog. The PWA provides an offline shell only; collaborative edits require a live connection and are not queued offline.

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { gateForCompletion, gateForRound, riskBand, type SessionState } from "./index";
 
 describe("risk matrix", () => {

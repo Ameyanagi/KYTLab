@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import type { AiSuggestion, Prisma } from "@prisma/client";
 
 Object.assign(process.env, {

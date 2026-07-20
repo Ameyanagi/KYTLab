@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import {
   AI_PROMPT_VERSION,
   AI_SYSTEM_PROMPT,

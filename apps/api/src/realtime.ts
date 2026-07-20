@@ -1,9 +1,10 @@
-import Redis from "ioredis";
 import {
   createSessionEvent,
   type SessionEventPayload,
   type SessionEventType,
 } from "@kytlab/shared";
+import Redis from "ioredis";
+
 import { env } from "./env";
 
 type LocalSocket = { connectionId: string; userId: string; send: (message: string) => void };

@@ -109,7 +109,13 @@ services:
       minio-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:3001/readyz');if(!r.ok)process.exit(1)"]
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r=await fetch('http://127.0.0.1:3001/readyz');if(!r.ok)process.exit(1)",
+        ]
       interval: 5s
       timeout: 4s
       retries: 30

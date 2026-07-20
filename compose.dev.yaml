@@ -96,8 +96,7 @@ services:
 
   install:
     <<: *app
-    command:
-      ["sh", "-c", "bun install --frozen-lockfile && bun run db:generate"]
+    command: ["sh", "-c", "bun install --frozen-lockfile && bun run db:generate"]
 
   migrate:
     <<: *app

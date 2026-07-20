@@ -40,6 +40,7 @@ import {
   X,
 } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+
 import { SessionApp, useDialogFocus } from "./App";
 
 type User = { id: string; name: string; email: string };

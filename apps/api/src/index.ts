@@ -27,6 +27,7 @@ import {
 import type { Prisma } from "@prisma/client";
 import { Elysia, t } from "elysia";
 import { z } from "zod";
+
 import {
   lockedSessionAccess,
   requireUser,
@@ -3075,11 +3076,12 @@ const app = new Elysia()
       }
       const file = await getStoredFile(params.name);
       if (!file) throw new PublicError(404, "File not found.");
+      const cacheControl = "private, no-store";
       if (file.etag && request.headers.get("if-none-match") === file.etag)
-        return new Response(null, { status: 304, headers: { etag: file.etag } });
-      const cacheControl = params.name.startsWith("scenario-")
-        ? "private, max-age=31536000, immutable"
-        : "private, max-age=60, stale-while-revalidate=3600";
+        return new Response(null, {
+          status: 304,
+          headers: { "cache-control": cacheControl, etag: file.etag },
+        });
       return new Response(file.bytes.buffer as ArrayBuffer, {
         headers: {
           "content-type": file.contentType,
