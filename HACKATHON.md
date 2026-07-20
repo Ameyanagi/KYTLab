@@ -36,7 +36,8 @@ Sources:
   ~2.93 million work-related deaths and 395 million non-fatal injuries per
   year worldwide.
 - US Bureau of Labor Statistics (2024), [_Census of Fatal Occupational
-  Injuries, 2023_](https://www.bls.gov/news.release/archives/cfoi_12192024.htm) —
+  Injuries, 2023_](https://www.bls.gov/news.release/archives/cfoi_12192024.htm)
+  ([archived copy](https://web.archive.org/web/20260612180745/https://www.bls.gov/news.release/archives/cfoi_12192024.htm)) —
   5,283 fatal work injuries in 2023 (one every 99 minutes); 3.5 deaths per
   100,000 FTE workers.
 - JILPT long-term labor statistics, [_Deaths and casualties from industrial
@@ -46,9 +47,14 @@ Sources:
 - ILOSTAT country data — Japan's occupational fatality rate of roughly 1.3
   per 100,000 workers, about one-third of the comparable US figure. (National
   reporting methods differ; the comparison is indicative.)
-- JISHA (中央労働災害防止協会), [industrial safety movement
-  chronology](https://www.jisha.or.jp/anzen100th/nenpyou04.html) — the
-  Zero-Accident campaign (1973) and the origin and spread of KYT (1974).
+- JISHA (中央労働災害防止協会), [ゼロ災運動・KYT（危険予知訓練）](https://www.jisha.or.jp/info/field/zerosai/kyt/) —
+  what KYT is and its role in the Zero-Accident movement; the campaign's 1973
+  launch is recorded in JISHA's [archived safety-movement
+  chronology](https://web.archive.org/web/20220808205719/https://www.jisha.or.jp/anzen100th/nenpyou04.html).
+- 安全衛生マネジメント協会, [危険予知とは](https://www.aemk.or.jp/word/ka09.html) —
+  KYT was developed at Sumitomo Metal Industries (commonly dated 1974) and
+  standardized by JISHA as the KYT basic 4-round method, combined with the
+  national railways' pointing-and-calling practice.
 
 ## About the creator and motivation
 
